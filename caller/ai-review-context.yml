@@ -1,0 +1,21 @@
+name: AI Review Context
+
+# Unprivileged trigger workflow. Copy to .github/workflows/ai-review-context.yml
+# in a product repository. It has no secrets and no write permission; the
+# trusted review runs later via workflow_run from the default branch.
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+
+concurrency:
+  group: ai-review-context-${{ github.repository }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  context:
+    if: github.event.pull_request.draft == false
+    uses: Zeusse-Neumbi/opencode-review-app/.github/workflows/context.yml@{{KIT_SHA}}

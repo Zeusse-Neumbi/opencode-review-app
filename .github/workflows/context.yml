@@ -1,0 +1,20 @@
+name: AI Review Context
+
+# Unprivileged reusable workflow. Runs on pull_request with no secrets and a
+# read-only token. Its only job is to complete and thereby trigger the trusted
+# workflow_run workflow in the caller repository. The trusted workflow fetches
+# the PR refs itself and never executes PR code.
+
+on:
+  workflow_call:
+
+jobs:
+  context:
+    if: github.event_name == 'pull_request' && github.event.pull_request.draft == false
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Mark PR context ready for trusted review
+        run: |
+          echo "PR #${{ github.event.pull_request.number }} at ${{ github.event.pull_request.head.sha }} is ready for trusted review."

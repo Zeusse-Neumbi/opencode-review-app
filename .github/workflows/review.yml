@@ -1,0 +1,218 @@
+name: AI Review (trusted reusable)
+
+# Trusted reusable workflow. Call this from a workflow_run workflow in the
+# product repository so it runs from the trusted default branch with secrets
+# and write permission. It never executes PR code, never loads PR-controlled
+# OpenCode config/plugins, and never runs tests or linters.
+
+on:
+  workflow_call:
+    inputs:
+      kit_ref:
+        description: "Pinned commit SHA of the review kit repository"
+        required: true
+        type: string
+      dry_run:
+        description: "Render and post nothing; print the summary to logs"
+        required: false
+        default: false
+        type: boolean
+      enable_graph:
+        description: "Build code-review-graph evidence for blast radius"
+        required: false
+        default: true
+        type: boolean
+      opencode_version:
+        description: "Pinned @opencode/cli version"
+        required: false
+        default: "2.4.3"
+        type: string
+    secrets:
+      OPENCODE_API_KEY:
+        required: true
+
+jobs:
+  review:
+    if: >
+      github.event_name == 'workflow_run' &&
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    permissions:
+      contents: read
+      pull-requests: write
+      issues: write
+      checks: write
+      actions: read
+    steps:
+      - name: Checkout base repository (trusted default branch)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Checkout review kit at pinned ref
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: Zeusse-Neumbi/opencode-review-app
+          ref: ${{ inputs.kit_ref }}
+          path: .review-kit
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Install OpenCode CLI (pinned)
+        run: |
+          npm install --global "@opencode/cli@${{ inputs.opencode_version }}"
+          opencode --version
+
+      - name: Validate required Console configuration
+        env:
+          OPENCODE_CONSOLE_BASE_URL: ${{ vars.OPENCODE_CONSOLE_BASE_URL }}
+          OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+        run: |
+          if [ -z "${OPENCODE_CONSOLE_BASE_URL:-}" ]; then
+            echo "::error::Set the repository (or organization) variable OPENCODE_CONSOLE_BASE_URL to the Console provider connection URL, e.g. https://opencode.ai/inference/custom/conn_..."
+            exit 1
+          fi
+          if [ -z "${OPENCODE_API_KEY:-}" ]; then
+            echo "::error::Set the repository (or organization) secret OPENCODE_API_KEY to an OpenCode Console service-account key with Models: Request permission."
+            exit 1
+          fi
+
+      - name: Install code-review-graph (pinned, isolated venv)
+        if: ${{ inputs.enable_graph }}
+        run: |
+          python3 -m venv "$RUNNER_TEMP/crg-venv"
+          "$RUNNER_TEMP/crg-venv/bin/pip" install --quiet --disable-pip-version-check "code-review-graph==2.4.0.1"
+          "$RUNNER_TEMP/crg-venv/bin/code-review-graph" --version
+
+      - name: Prepare trusted PR context
+        id: ctx
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          WORKFLOW_RUN_ID: ${{ github.event.workflow_run.id }}
+          WORKFLOW_RUN_HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          set -euo pipefail
+          CRG_BIN="$RUNNER_TEMP/crg-venv/bin/code-review-graph"
+          if [ ! -x "$CRG_BIN" ]; then CRG_BIN=""; fi
+          EXTRA=()
+          if [ "${{ inputs.enable_graph }}" != "true" ]; then EXTRA+=(--no-graph); fi
+          python3 .review-kit/scripts/pr_context.py \
+            --repo "$GITHUB_REPOSITORY" \
+            --run-id "$WORKFLOW_RUN_ID" \
+            --head-sha "$WORKFLOW_RUN_HEAD_SHA" \
+            --repo-dir "$GITHUB_WORKSPACE" \
+            --worktree "$RUNNER_TEMP/pr-tree" \
+            --output "$RUNNER_TEMP/review-context" \
+            --crg-bin "$CRG_BIN" \
+            --crg-data-dir "$RUNNER_TEMP/crg-data" \
+            "${EXTRA[@]}" \
+            --github-output "$GITHUB_OUTPUT"
+
+      - name: Render trusted OpenCode config and agents
+        if: steps.ctx.outputs.skip != 'true'
+        env:
+          OPENCODE_CONSOLE_BASE_URL: ${{ vars.OPENCODE_CONSOLE_BASE_URL }}
+          REVIEW_MODEL_LEAD: ${{ vars.REVIEW_MODEL_LEAD }}
+          REVIEW_MODEL_RISK: ${{ vars.REVIEW_MODEL_RISK }}
+          REVIEW_MODEL_REVIEWER_CLAUDE: ${{ vars.REVIEW_MODEL_REVIEWER_CLAUDE }}
+          REVIEW_MODEL_REVIEWER_GPT: ${{ vars.REVIEW_MODEL_REVIEWER_GPT }}
+          REVIEW_MODEL_REVIEWER_GEMINI: ${{ vars.REVIEW_MODEL_REVIEWER_GEMINI }}
+          REVIEW_MODEL_VERIFIER_CLAUDE: ${{ vars.REVIEW_MODEL_VERIFIER_CLAUDE }}
+          REVIEW_MODEL_VERIFIER_GPT: ${{ vars.REVIEW_MODEL_VERIFIER_GPT }}
+          REVIEW_MODEL_VERIFIER_GEMINI: ${{ vars.REVIEW_MODEL_VERIFIER_GEMINI }}
+        run: |
+          set -euo pipefail
+          CRG_PY="$RUNNER_TEMP/crg-venv/bin/python"
+          if [ ! -x "$CRG_PY" ]; then CRG_PY=""; fi
+          EXTRA=()
+          if [ "${{ inputs.enable_graph }}" != "true" ]; then EXTRA+=(--no-graph); fi
+          python3 .review-kit/scripts/render_config.py \
+            --kit "$GITHUB_WORKSPACE/.review-kit" \
+            --out "$RUNNER_TEMP/opencode-xdg" \
+            --pr-tree "$RUNNER_TEMP/pr-tree" \
+            --context-dir "$RUNNER_TEMP/review-context" \
+            --base-url "$OPENCODE_CONSOLE_BASE_URL" \
+            --crg-python "$CRG_PY" \
+            --crg-data-dir "$RUNNER_TEMP/crg-data" \
+            "${EXTRA[@]}"
+
+      - name: Validate multi-family model roster
+        if: steps.ctx.outputs.skip != 'true'
+        env:
+          OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+          REVIEW_MODEL_LEAD: ${{ vars.REVIEW_MODEL_LEAD }}
+          REVIEW_MODEL_RISK: ${{ vars.REVIEW_MODEL_RISK }}
+          REVIEW_MODEL_REVIEWER_CLAUDE: ${{ vars.REVIEW_MODEL_REVIEWER_CLAUDE }}
+          REVIEW_MODEL_REVIEWER_GPT: ${{ vars.REVIEW_MODEL_REVIEWER_GPT }}
+          REVIEW_MODEL_REVIEWER_GEMINI: ${{ vars.REVIEW_MODEL_REVIEWER_GEMINI }}
+          REVIEW_MODEL_VERIFIER_CLAUDE: ${{ vars.REVIEW_MODEL_VERIFIER_CLAUDE }}
+          REVIEW_MODEL_VERIFIER_GPT: ${{ vars.REVIEW_MODEL_VERIFIER_GPT }}
+          REVIEW_MODEL_VERIFIER_GEMINI: ${{ vars.REVIEW_MODEL_VERIFIER_GEMINI }}
+        run: |
+          set -euo pipefail
+          python3 .review-kit/scripts/validate_models.py --config-dir "$RUNNER_TEMP/opencode-xdg"
+
+      - name: Run multi-model review
+        if: steps.ctx.outputs.skip != 'true'
+        env:
+          OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+          XDG_CONFIG_HOME: ${{ runner.temp }}/opencode-xdg
+          OPENCODE_DISABLE_PROJECT_CONFIG: "1"
+          PR_NUMBER: ${{ steps.ctx.outputs.pr_number }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/control"
+          cd "$RUNNER_TEMP/control"
+          if ! timeout 1500 opencode run --standalone --archived --agent review-lead \
+              --title "OpenCode review PR #${PR_NUMBER}" \
+              "Review pull request #${PR_NUMBER} using the context pack at $RUNNER_TEMP/review-context and the read-only PR tree at $RUNNER_TEMP/pr-tree. Follow your system prompt; return only the final JSON object." \
+              > "$RUNNER_TEMP/review-output.txt"; then
+            echo "OpenCode run failed; tail of output:" >&2
+            tail -c 4000 "$RUNNER_TEMP/review-output.txt" >&2 || true
+            exit 1
+          fi
+
+      - name: Validate review report
+        if: steps.ctx.outputs.skip != 'true'
+        run: |
+          set -euo pipefail
+          python3 .review-kit/scripts/validate_report.py \
+            --report "$RUNNER_TEMP/review-output.txt" \
+            --meta "$RUNNER_TEMP/review-context/meta.json" \
+            --out "$RUNNER_TEMP/final-report.json" \
+            --max-lines 500
+
+      - name: Post review to PR
+        if: steps.ctx.outputs.skip != 'true'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_NUMBER: ${{ steps.ctx.outputs.pr_number }}
+        run: |
+          set -euo pipefail
+          EXTRA=()
+          if [ "${{ inputs.dry_run }}" = "true" ]; then EXTRA+=(--dry-run); fi
+          python3 .review-kit/scripts/post_review.py \
+            --report "$RUNNER_TEMP/final-report.json" \
+            --meta "$RUNNER_TEMP/review-context/meta.json" \
+            --repo "$GITHUB_REPOSITORY" \
+            --pr "$PR_NUMBER" \
+            --summary-out "$RUNNER_TEMP/summary.md" \
+            "${EXTRA[@]}"
+          if [ -f "$RUNNER_TEMP/summary.md" ]; then
+            cat "$RUNNER_TEMP/summary.md" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Report skipped run
+        if: steps.ctx.outputs.skip == 'true'
+        run: |
+          SKIP_REASON=$(cat "$RUNNER_TEMP/review-context/skip.txt" 2>/dev/null || true)
+          if [ -z "$SKIP_REASON" ]; then SKIP_REASON="unknown"; fi
+          printf 'Review skipped: %s\n' "$SKIP_REASON"
+          printf '### OpenCode Review skipped\n%s\n' "$SKIP_REASON" >> "$GITHUB_STEP_SUMMARY"

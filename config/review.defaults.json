@@ -1,0 +1,103 @@
+{
+  "schema_version": 1,
+  "limits": {
+    "max_changed_lines": 500,
+    "max_inline_comments": 40,
+    "max_review_batches": 4,
+    "max_review_rounds": 3,
+    "model_output_tokens": 32000
+  },
+  "model_catalog": {
+    "anthropic/claude-opus-5.5": {"context": 1000000, "output": 128000},
+    "anthropic/claude-sonnet-5.5": {"context": 1000000, "output": 128000},
+    "openai/gpt-5.6-sol": {"context": 1050000, "output": 128000},
+    "google/gemini-4-neon": {"context": 1048576, "output": 65536}
+  },
+  "models": {
+    "lead": "console-openrouter/anthropic/claude-opus-5.5#high",
+    "risk": "console-openrouter/google/gemini-4-neon#high",
+    "reviewers": {
+      "claude": "console-openrouter/anthropic/claude-opus-5.5#high",
+      "gpt": "console-openrouter/openai/gpt-5.6-sol#high",
+      "gemini": "console-openrouter/google/gemini-4-neon#high"
+    },
+    "verifiers": {
+      "claude": "console-openrouter/anthropic/claude-opus-5.5#high",
+      "gpt": "console-openrouter/openai/gpt-5.6-sol#high",
+      "gemini": "console-openrouter/google/gemini-4-neon#high"
+    }
+  },
+  "families": {
+    "claude": "anthropic",
+    "gpt": "openai",
+    "gemini": "google"
+  },
+  "labels": {
+    "skip": ["skip-ai-review", "no-ai-review"],
+    "rejected": "opencode-review/rejected"
+  },
+  "size": {
+    "exclude_globs": [
+      "**/package-lock.json",
+      "**/npm-shrinkwrap.json",
+      "**/pnpm-lock.yaml",
+      "**/yarn.lock",
+      "**/bun.lock",
+      "**/bun.lockb",
+      "**/Cargo.lock",
+      "**/poetry.lock",
+      "**/uv.lock",
+      "**/Pipfile.lock",
+      "**/composer.lock",
+      "**/Gemfile.lock",
+      "**/go.sum",
+      "**/flake.lock",
+      "**/gradle.lockfile",
+      "**/packages.lock.json",
+      "**/*.lock",
+      "**/node_modules/**",
+      "**/vendor/**",
+      "**/third_party/**",
+      "**/dist/**",
+      "**/build/**",
+      "**/out/**",
+      "**/target/**",
+      "**/coverage/**",
+      "**/__generated__/**",
+      "**/generated/**",
+      "**/*.min.js",
+      "**/*.min.css",
+      "**/*.map",
+      "**/*.snap",
+      "**/*.pb.go",
+      "**/*_generated.ts",
+      "**/*_generated.py",
+      "**/*.generated.*"
+    ]
+  },
+  "graph": {
+    "package": "code-review-graph==2.4.0.1",
+    "mcp_tools": [
+      "get_impact_radius_tool",
+      "get_review_context_tool",
+      "query_graph_tool",
+      "get_affected_flows_tool",
+      "detect_changes_tool",
+      "get_knowledge_gaps_tool",
+      "find_large_functions_tool"
+    ]
+  },
+  "review": {
+    "allowed_severities": ["critical", "major", "minor"],
+    "blocking_severities": ["critical", "major"],
+    "category_order": [
+      "Security & Privacy",
+      "Stability & Availability",
+      "Data Integrity & Integration",
+      "Functional Correctness",
+      "Performance & Scalability",
+      "Maintainability",
+      "Simplicity & Scope"
+    ]
+  }
+}
