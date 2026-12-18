@@ -53,10 +53,11 @@ def extract_state(body: str) -> Optional[Dict[str, Any]]:
     return value if isinstance(value, dict) else None
 
 
-def review_marker(head_sha: str, event: str, round_no: int, outcome: str) -> str:
-    return REVIEW_MARKER_PREFIX + _compact_json(
-        {"head": head_sha, "event": event, "round": round_no, "outcome": outcome}
-    ) + REVIEW_MARKER_SUFFIX
+def review_marker(head_sha: str, event: str, round_no: int, outcome: str, content: str = "") -> str:
+    data: Dict[str, Any] = {"head": head_sha, "event": event, "round": round_no, "outcome": outcome}
+    if content:
+        data["content"] = content
+    return REVIEW_MARKER_PREFIX + _compact_json(data) + REVIEW_MARKER_SUFFIX
 
 
 def extract_review_marker(body: str) -> Optional[Dict[str, Any]]:

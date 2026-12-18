@@ -278,6 +278,22 @@ class PostReviewTests(unittest.TestCase):
         self.assertEqual(len(gh.reviews), 1)
         self.assertEqual(len(gh.issue_comments), 1)
 
+    def test_changed_findings_same_head_post_new_review(self):
+        gh = FakeGitHub()
+        rep = make_report("a" * 40,
+                          findings_n=1)
+        meta = mod_meta("a" * 40, 1)
+        pr_mod.post_review(gh, REPO, 42, "a" * 40, rep, meta)
+        self.assertEqual(len(gh.reviews), 1)
+        self.assertEqual(len(gh.review_comments_data), 1)
+        # Same head, but a second finding appears (e.g. after a re-run): the review
+        # marker includes the inline content key, so a new review/comment is posted.
+        rep2 = make_report("a" * 40, findings_n=2)
+        rep2["verdict"]["blocking_count"] = 2
+        pr_mod.post_review(gh, REPO, 42, "a" * 40, rep2, meta)
+        self.assertEqual(len(gh.reviews), 2)
+        self.assertEqual(len(gh.review_comments_data), 3)
+
     def test_outdated_thread_resolved_when_finding_gone(self):
         gh = FakeGitHub()
         rep = make_report("a" * 40)

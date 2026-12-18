@@ -469,8 +469,11 @@ def post_review(gh: GitHub, repo: str, pr: int, head_sha: str, report: Dict[str,
     new_state["rejected_head"] = head_sha if new_state["rejected"] else None
     new_state["open_fingerprints"] = sorted({str(f.get("fingerprint")) for f in report["findings"]})
 
+    import hashlib
+    inline_key = ",".join(sorted(str(f.get("fingerprint") or "") for f in new_inline))
+    content_key = hashlib.sha1(inline_key.encode("utf-8")).hexdigest()[:12] if inline_key else "none"
     summary_md = render_summary(report, meta, new_state, display_round, max_rounds, reject, new_inline)
-    marker = review_marker(head_sha, event, display_round, outcome)
+    marker = review_marker(head_sha, event, display_round, outcome, content=content_key)
     body = review_body(report, meta, display_round, max_rounds, event, outcome, marker)
 
     if summary_out:
@@ -496,8 +499,13 @@ def post_review(gh: GitHub, repo: str, pr: int, head_sha: str, report: Dict[str,
         m = extract_review_marker(r.get("body") or "")
         if m and m.get("head") == head_sha and m.get("event") == event and int(m.get("round", 0)) == display_round \
                 and m.get("outcome") == outcome:
-            already_reviewed = True
-            break
+            # If this run has new inline comments, only skip when an identical
+            # inline-content review already exists. If it has none (e.g. workflow
+            # re-run after findings were already posted), any existing review for
+            # this head/round/outcome is sufficient.
+            if not new_inline or m.get("content", "") == content_key:
+                already_reviewed = True
+                break
 
     posted_inline = 0
     inline_failed = False
