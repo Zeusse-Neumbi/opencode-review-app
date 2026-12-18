@@ -119,14 +119,6 @@ jobs:
         if: steps.ctx.outputs.skip != 'true'
         env:
           OPENCODE_CONSOLE_BASE_URL: ${{ vars.OPENCODE_CONSOLE_BASE_URL }}
-          REVIEW_MODEL_LEAD: ${{ vars.REVIEW_MODEL_LEAD }}
-          REVIEW_MODEL_RISK: ${{ vars.REVIEW_MODEL_RISK }}
-          REVIEW_MODEL_REVIEWER_CLAUDE: ${{ vars.REVIEW_MODEL_REVIEWER_CLAUDE }}
-          REVIEW_MODEL_REVIEWER_GPT: ${{ vars.REVIEW_MODEL_REVIEWER_GPT }}
-          REVIEW_MODEL_REVIEWER_GEMINI: ${{ vars.REVIEW_MODEL_REVIEWER_GEMINI }}
-          REVIEW_MODEL_VERIFIER_CLAUDE: ${{ vars.REVIEW_MODEL_VERIFIER_CLAUDE }}
-          REVIEW_MODEL_VERIFIER_GPT: ${{ vars.REVIEW_MODEL_VERIFIER_GPT }}
-          REVIEW_MODEL_VERIFIER_GEMINI: ${{ vars.REVIEW_MODEL_VERIFIER_GEMINI }}
         run: |
           set -euo pipefail
           CRG_PY="$RUNNER_TEMP/crg-venv/bin/python"
@@ -147,14 +139,6 @@ jobs:
         if: steps.ctx.outputs.skip != 'true'
         env:
           OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
-          REVIEW_MODEL_LEAD: ${{ vars.REVIEW_MODEL_LEAD }}
-          REVIEW_MODEL_RISK: ${{ vars.REVIEW_MODEL_RISK }}
-          REVIEW_MODEL_REVIEWER_CLAUDE: ${{ vars.REVIEW_MODEL_REVIEWER_CLAUDE }}
-          REVIEW_MODEL_REVIEWER_GPT: ${{ vars.REVIEW_MODEL_REVIEWER_GPT }}
-          REVIEW_MODEL_REVIEWER_GEMINI: ${{ vars.REVIEW_MODEL_REVIEWER_GEMINI }}
-          REVIEW_MODEL_VERIFIER_CLAUDE: ${{ vars.REVIEW_MODEL_VERIFIER_CLAUDE }}
-          REVIEW_MODEL_VERIFIER_GPT: ${{ vars.REVIEW_MODEL_VERIFIER_GPT }}
-          REVIEW_MODEL_VERIFIER_GEMINI: ${{ vars.REVIEW_MODEL_VERIFIER_GEMINI }}
         run: |
           set -euo pipefail
           python3 .review-kit/scripts/validate_models.py --config-dir "$RUNNER_TEMP/opencode-xdg"
@@ -170,7 +154,7 @@ jobs:
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/control"
           cd "$RUNNER_TEMP/control"
-          if ! timeout 1500 opencode run --standalone --archived --agent review-lead \
+          if ! timeout 1500 opencode run --standalone --archived --agent review-orchestrator \
               --title "OpenCode review PR #${PR_NUMBER}" \
               "Review pull request #${PR_NUMBER} using the context pack at $RUNNER_TEMP/review-context and the read-only PR tree at $RUNNER_TEMP/pr-tree. Follow your system prompt; return only the final JSON object." \
               > "$RUNNER_TEMP/review-output.txt"; then

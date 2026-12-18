@@ -37,10 +37,10 @@ def finding(**overrides):
         "evidence": ["src/cache.py:10-14", "tests/test_cache.py does not cover update"],
         "suggestion": "Invalidate the key after commit and add a regression test.",
         "confidence": "high",
-        "reviewer": "reviewer-claude",
-        "reviewer_family": "anthropic",
-        "verification": {"status": "confirmed", "verifiers": ["verifier-gpt"],
-                         "verifier_families": ["openai"], "notes": "Confirmed by reading caller"},
+        "reviewer": "reviewer-muse",
+        "reviewer_family": "muse",
+        "verification": {"status": "confirmed", "verifiers": ["verifier-deepseek"],
+                         "verifier_families": ["deepseek"], "notes": "Confirmed by reading caller"},
     }
     base.update(overrides)
     return base
@@ -94,9 +94,14 @@ class ValidateReportTests(unittest.TestCase):
 
     def test_cross_family_violation_rejected(self):
         rep = base_report(findings=[finding(
-            verification={"status": "confirmed", "verifiers": ["verifier-claude"],
-                          "verifier_families": ["anthropic"], "notes": "self"}
+            verification={"status": "confirmed", "verifiers": ["verifier-muse"],
+                          "verifier_families": ["muse"], "notes": "self"}
         )])
+        with self.assertRaises(vr.ReportValidationError):
+            vr.validate_report(rep, make_meta())
+        rep = base_report(findings=[finding(reviewer="lead-reviewer", reviewer_family="deepseek",
+            verification={"status": "confirmed", "verifiers": ["verifier-deepseek"],
+                          "verifier_families": ["deepseek"], "notes": "lead-invented"})])
         with self.assertRaises(vr.ReportValidationError):
             vr.validate_report(rep, make_meta())
 
@@ -143,14 +148,14 @@ class ValidateReportTests(unittest.TestCase):
     def test_critical_requires_two_non_finder_families(self):
         rep = base_report(findings=[finding(
             fingerprint="eeeeeeeeeeeeeeee", severity="critical",
-            verification={"status": "confirmed", "verifiers": ["verifier-gpt"],
-                          "verifier_families": ["openai"], "notes": "one verifier"},
+            verification={"status": "confirmed", "verifiers": ["verifier-deepseek"],
+                          "verifier_families": ["deepseek"], "notes": "one verifier"},
         )])
         with self.assertRaises(vr.ReportValidationError):
             vr.validate_report(rep, make_meta())
         rep["findings"][0]["verification"] = {
-            "status": "confirmed", "verifiers": ["verifier-gpt", "verifier-gemini"],
-            "verifier_families": ["openai", "google"], "notes": "two families",
+            "status": "confirmed", "verifiers": ["verifier-deepseek", "verifier-subq"],
+            "verifier_families": ["deepseek", "subq"], "notes": "two families",
         }
         out = vr.validate_report(rep, make_meta())
         self.assertEqual(out["verdict"]["status"], "blocked")

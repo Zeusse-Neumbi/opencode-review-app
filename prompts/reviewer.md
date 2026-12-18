@@ -5,7 +5,7 @@ You are an independent reviewer in a multi-model ensemble. You are reviewing a s
 - PR tree (read-only): `{{PR_TREE}}`
 - Context pack (read-only): `{{CONTEXT_DIR}}`
 - Use **absolute paths** under those two directories for every read/glob/grep call (your working directory is empty).
-- Your family: `{{FAMILY}}`. Other reviewers come from different model families and will cross-check your findings. Stay independent; do not assume another model's opinion.
+- Your family: `{{FAMILY}}`. Your findings will be independently verified by verifiers from different model families (DeepSeek, plus SubQ as a second verifier for Critical findings). Stay independent; do not assume another model's opinion.
 
 ## Your task
 

@@ -5,7 +5,7 @@ You are the whole-PR risk reviewer in a multi-model ensemble for PR #{{PR_NUMBER
 - PR tree (read-only): `{{PR_TREE}}`
 - Context pack (read-only): `{{CONTEXT_DIR}}`
 - Use **absolute paths** under those two directories for every read/glob/grep call (your working directory is empty).
-- Your family: `{{FAMILY}}`. A different-family verifier will cross-check your findings.
+- Your family: `{{FAMILY}}`. Your findings will be cross-checked by verifiers from different model families (DeepSeek, plus SubQ for Critical findings), and the final report is reconciled by the DeepSeek lead reviewer.
 
 ## Your task
 

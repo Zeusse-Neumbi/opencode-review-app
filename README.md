@@ -9,7 +9,11 @@ A self-hosted, multi-model, evidence-based GitHub PR review system built on Open
 - **Review Charter:** every review answers the golden rule, blast radius, merge risk, PR length, complexity, security-by-default, and spec/intent questions.
 - **Hard PR limits:** a PR must be single-purpose and **never exceed 500 changed lines** (additions + deletions, excluding lockfiles/generated/vendored files, or a repository's trusted base-branch `size_policy` script such as MMO's `scripts/check_pr_size.sh`). The script computes the authoritative count; exceeding it is a blocker.
 - **Three-round rejection loop:** rounds are counted per reviewed head SHA. If the PR is still blocked on round 3, a `REQUEST_CHANGES` review is submitted with a short rejection report and a curated implementer prompt; a label and failed check run mark it rejected. A later passing review can recover it.
-- **Multi-model, no single-family dependency:** reviewer batches rotate across Claude, GPT, and Gemini families. The risk reviewer and verifiers add further separation. Every final finding must be confirmed by a verifier from a **different family** than the finder; Critical findings need two different-family verifiers (or a majority tie-break). Each reviewer also self-audits; the lead does a final self-check.
+- **Three-model, role-separated pipeline (strictly these models only, all `#high` thinking variants):**
+  - **SubQ Savant 1.4 Free** — review orchestrator / agentic delegation (plus second verifier for Critical findings);
+  - **DeepSeek V4.1 Flash 1214** — lead reviewer (verifies findings, reconciles, writes final report) and regular verifier;
+  - **Muse Ember 1.1** — batch reviewers and risk/design/spec reviewer.
+  Every finding comes from Muse, is verified by DeepSeek from a different family, and Critical findings require both DeepSeek and SubQ confirmation. Reviewers self-audit; the lead reviewer performs the final self-check.
 - **No test/linter reruns:** CI owns tests, linters, typechecks, and builds. The reviewer never executes them.
 - **Fork-safe trusted CI:** an unprivileged `pull_request` workflow only triggers; the trusted `workflow_run` workflow runs from the default branch, fetches PR refs itself into a read-only worktree, launches OpenCode from an empty trusted directory with a trusted config, and never executes PR code or loads PR-controlled `.opencode` config/plugins.
 - **Blast-radius evidence:** code-review-graph (pinned, local-first) builds a tree-sitter graph on the trusted runner; risk-scored symbols, flows, test gaps, hubs/coupling, and impact are included in the context pack and exposed as read-only `crg_*` MCP tools.
@@ -29,10 +33,11 @@ Product repo                                          This kit repo (pinned SHA)
                                                          │  prior state, code-review-graph evidence
                                                          ├─ render_config.py: trusted OpenCode config + agents + skills
                                                          ├─ validate_models.py: multi-family roster available
-                                                         ├─ opencode run --standalone --agent review-lead
-                                                         │    review-lead → risk-reviewer + reviewer-{claude,gpt,gemini}
-                                                         │                 → verifier-{claude,gpt,gemini} (cross-family)
-                                                         │                 → JSON report
+                                                         ├─ opencode run --standalone --agent review-orchestrator
+                                                         │    review-orchestrator (SubQ) delegates to:
+                                                         │      reviewer-muse ×N + risk-reviewer (Muse)
+                                                         │      → verifier-deepseek (+ verifier-subq for Critical)
+                                                         │      → lead-reviewer (DeepSeek) → JSON report
                                                          ├─ validate_report.py: schema + policy + cross-family checks
                                                          └─ post_review.py: summary comment + inline review +
                                                                check run + label + rejection/curated prompt
@@ -58,18 +63,17 @@ Product repo                                          This kit repo (pinned SHA)
 | `.agents/skills/` + `skills-lock.json` | Installed, pinned copies of the two approved skills |
 | `tests/` | Unit + local git/code-review-graph integration tests |
 
-## Model roster (defaults)
+## Model roster (fixed and enforced)
 
-| Role | Default model |
+Only these three models are allowed; validation fails if any role selects another model or omits the thinking variant:
+
+| Role | Model |
 |---|---|
-| Lead | `console-openrouter/anthropic/claude-opus-5.5#high` |
-| Reviewer (Claude) | `console-openrouter/anthropic/claude-opus-5.5#high` |
-| Reviewer (GPT) | `console-openrouter/openai/gpt-5.6-sol#high` |
-| Reviewer (Gemini) | `console-openrouter/google/gemini-4-neon#high` |
-| Risk reviewer | `console-openrouter/google/gemini-4-neon#high` |
-| Verifiers | Claude / GPT / Gemini high variants (different family than each finder) |
+| Orchestrator / agentic delegation + Critical second verifier | `opencode/subq-savant-1.4-free#high` |
+| Lead reviewer + regular verifier | `console-openrouter/deepseek/deepseek-v4.1-flash-1214#high` |
+| Batch reviewers + risk reviewer | `console-openrouter/meta/muse-ember-1.1#high` |
 
-Override any model with repository variables: `REVIEW_MODEL_LEAD`, `REVIEW_MODEL_RISK`, `REVIEW_MODEL_REVIEWER_{CLAUDE,GPT,GEMINI}`, `REVIEW_MODEL_VERIFIER_{CLAUDE,GPT,GEMINI}`. The roster must still span at least two distinct families with cross-family verifier coverage; CI fails otherwise.
+The DeepSeek/Muse Console OpenRouter calls are capped at 32k output tokens to avoid provider preflight `max_tokens` rejections. SubQ is available through the built-in `opencode` provider using `OPENCODE_API_KEY`.
 
 ## Quick start
 

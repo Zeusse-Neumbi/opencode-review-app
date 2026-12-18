@@ -41,17 +41,14 @@ def validate_models(config_dir: Path, roster_path: Optional[str] = None, timeout
         line = line.strip()
         if line and "/" in line and not line.startswith("#"):
             available.add(line)
-    required: Dict[str, str] = {"lead": roster["lead"], "risk": roster["risk"]}
-    for k, v in roster["reviewers"].items():
-        required[f"reviewer-{k}"] = v
-    for k, v in roster["verifiers"].items():
-        required[f"verifier-{k}"] = v
+    required: Dict[str, str] = dict(roster)
     missing = []
     for role, model in required.items():
-        if strip_variant(model) not in available:
+        base_model = strip_variant(model)
+        if base_model not in available:
             missing.append({"role": role, "model": model})
     if missing:
-        sample = sorted(m for m in available if "console-openrouter/" in m)[:10]
+        sample = sorted(m for m in available if any(x in m for x in ("console-openrouter/", "opencode/")))[:20]
         raise RuntimeError(f"configured models are not available in CI: {missing}; available sample: {sample}")
     # Family separation and distinct models are validated by validate_roster.
     return {"available_count": len(available), "required": required}

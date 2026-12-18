@@ -49,14 +49,15 @@ CATEGORIES = {
     "design": "Simplicity & Scope",
 }
 FAMILY_BY_PREFIX = {
-    "reviewer-claude": "anthropic",
-    "verifier-claude": "anthropic",
-    "reviewer-gpt": "openai",
-    "verifier-gpt": "openai",
-    "reviewer-gemini": "google",
-    "verifier-gemini": "google",
-    "risk-reviewer": "google",
+    "reviewer-muse": "muse",
+    "risk-reviewer": "muse",
+    "verifier-deepseek": "deepseek",
+    "verifier-subq": "subq",
+    "lead-reviewer": "deepseek",
+    "review-orchestrator": "subq",
 }
+REQUIRED_FINDER_FAMILY = "muse"
+ALLOWED_VERIFIER_FAMILIES = {"deepseek", "subq"}
 RISK_LEVELS = ("minimal", "low", "moderate", "high", "critical")
 BLAST_LEVELS = ("low", "medium", "high", "critical")
 YES_NO_PARTIAL = ("yes", "no", "partially")
@@ -227,6 +228,9 @@ def normalize_finding(raw: Dict[str, Any], idx: int, default_reviewer: str = "")
             fam = FAMILY_BY_PREFIX.get(v)
             if fam and fam not in verifier_families:
                 verifier_families.append(fam)
+    # Deduplicate while preserving order.
+    verifiers = list(dict.fromkeys(verifiers))
+    verifier_families = list(dict.fromkeys(verifier_families))
     finding: Dict[str, Any] = {
         "id": idx,
         "fingerprint": fp,
@@ -488,20 +492,25 @@ def validate_report(report: Dict[str, Any], meta: Dict[str, Any], max_lines: int
         finder = f.get("reviewer_family") or ""
         if v.get("status") != "confirmed":
             raise ReportValidationError(f"finding {f['fingerprint']} is not confirmed: {v.get('status')}")
+        if not finder:
+            finder = FAMILY_BY_PREFIX.get(f.get("reviewer") or "", "")
+        if finder != REQUIRED_FINDER_FAMILY:
+            raise ReportValidationError(
+                f"finding {f['fingerprint']} must be proposed by a {REQUIRED_FINDER_FAMILY} reviewer; got family '{finder}'"
+            )
         if not families:
             raise ReportValidationError(f"finding {f['fingerprint']} has no verifier family")
-        if finder and families == {finder}:
+        if finder in families:
             raise ReportValidationError(
-                f"finding {f['fingerprint']} was only verified by its finder's family '{finder}'"
+                f"finding {f['fingerprint']} verifier families must differ from finder family '{finder}'"
             )
-        if finder and finder in families and len(families) == 1:
+        if not families.issubset(ALLOWED_VERIFIER_FAMILIES):
             raise ReportValidationError(
-                f"finding {f['fingerprint']} verifier families do not differ from finder family '{finder}'"
+                f"finding {f['fingerprint']} uses unapproved verifier families {sorted(families - ALLOWED_VERIFIER_FAMILIES)}"
             )
-        other_families = families - ({finder} if finder else set())
-        if f["severity"] == "critical" and len(other_families) < 2:
+        if f["severity"] == "critical" and len(families) < 2:
             raise ReportValidationError(
-                f"critical finding {f['fingerprint']} requires confirmation from two different non-finder families"
+                f"critical finding {f['fingerprint']} requires confirmation from both DeepSeek and SubQ verifiers"
             )
 
     summary = normalize_summary(report.get("summary"))

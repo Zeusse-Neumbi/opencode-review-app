@@ -54,10 +54,11 @@ Checks PR title/description/linked issues for missing requirements, scope creep,
 
 ## Multi-model and self-checking
 
-- Batch reviewers: `reviewer-claude`, `reviewer-gpt`, `reviewer-gemini` (different families, rotated per batch). Each runs a self-audit pass before reporting.
-- Risk reviewer: whole-PR blast radius, merge risk, design questions, spec/intent, and PR-level `Simplicity & Scope` findings.
-- Verification: every candidate finding is sent to verifier(s) from **different family(ies)** than the finder. Major/Minor need one confirmed verdict from a non-finder family; Critical needs two different-family confirmations (or a majority after a third-family tie-break). Uncertain findings are dropped. Report validation fails if a model finding lacks cross-family confirmation.
-- Lead: reconciles, performs a final self-check, and outputs strict JSON.
+- Orchestrator (`review-orchestrator`, SubQ Savant 1.4 Free): agentic delegation only — plans batches, launches agents, routes verification, relays the lead reviewer's JSON.
+- Batch reviewers (`reviewer-muse`, Muse Ember 1.1): each batch; self-audit before reporting.
+- Risk reviewer (`risk-reviewer`, Muse Ember 1.1): whole-PR blast radius, merge risk, design questions, spec/intent, and PR-level `Simplicity & Scope` findings.
+- Verification: every candidate finding comes from Muse and is sent to `verifier-deepseek` (DeepSeek V4.1 Flash 1214, different family). Major/Minor need DeepSeek confirmation (SubQ tie-break allowed when DeepSeek is uncertain on Major). Critical findings must be confirmed by **both** DeepSeek and `verifier-subq` (SubQ). Uncertain/rejected findings are dropped. Report validation rejects any other model/family configuration or missing cross-family confirmation.
+- Lead reviewer (`lead-reviewer`, DeepSeek V4.1 Flash 1214): reconciles the risk reviewer's answers and verified findings, performs a final self-check, and outputs strict JSON. It may not invent new findings outside the verified list.
 
 ## Verdict and three-round rejection loop
 

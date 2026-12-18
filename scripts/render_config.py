@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """Render the trusted OpenCode config, agents, and skills for a review run.
 
-Output layout (used as XDG_CONFIG_HOME):
-  <out>/opencode/opencode.jsonc
-  <out>/opencode/agents/*.md
-  <out>/opencode/skills/*
+Model policy (strict): only these three models, all on the high thinking variant:
+  - orchestration / agentic delegation : opencode/subq-savant-1.4-free#high
+  - lead reviewer + verification       : console-openrouter/deepseek/deepseek-v4.1-flash-1214#high
+  - other review agents + critical check: console-openrouter/meta/muse-ember-1.1#high
+    (critical second verifier uses the SubQ model)
 """
 
 from __future__ import annotations
@@ -17,15 +18,19 @@ import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-MODEL_ENV_MAP = {
-    "lead": "REVIEW_MODEL_LEAD",
-    "risk": "REVIEW_MODEL_RISK",
-    "reviewer_claude": "REVIEW_MODEL_REVIEWER_CLAUDE",
-    "reviewer_gpt": "REVIEW_MODEL_REVIEWER_GPT",
-    "reviewer_gemini": "REVIEW_MODEL_REVIEWER_GEMINI",
-    "verifier_claude": "REVIEW_MODEL_VERIFIER_CLAUDE",
-    "verifier_gpt": "REVIEW_MODEL_VERIFIER_GPT",
-    "verifier_gemini": "REVIEW_MODEL_VERIFIER_GEMINI",
+ROLE_ENV_MAP = {
+    "orchestrator": "REVIEW_MODEL_ORCHESTRATOR",
+    "lead_reviewer": "REVIEW_MODEL_LEAD_REVIEWER",
+    "reviewer": "REVIEW_MODEL_REVIEWER",
+    "risk_reviewer": "REVIEW_MODEL_RISK_REVIEWER",
+    "verifier": "REVIEW_MODEL_VERIFIER",
+    "verifier_critical": "REVIEW_MODEL_VERIFIER_CRITICAL",
+}
+ROLE_ORDER = ("orchestrator", "lead_reviewer", "reviewer", "risk_reviewer", "verifier", "verifier_critical")
+ALLOWED_MODEL_BASES = {
+    "opencode/subq-savant-1.4-free",
+    "console-openrouter/deepseek/deepseek-v4.1-flash-1214",
+    "console-openrouter/meta/muse-ember-1.1",
 }
 
 
@@ -79,32 +84,6 @@ def substitute(template: str, values: Dict[str, Any]) -> str:
     return out
 
 
-def load_model_roster(defaults: Dict[str, Any], overrides: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-    models = defaults["models"]
-    roster: Dict[str, Any] = {
-        "lead": os.environ.get(MODEL_ENV_MAP["lead"]) or models["lead"],
-        "risk": os.environ.get(MODEL_ENV_MAP["risk"]) or models["risk"],
-        "reviewers": {},
-        "verifiers": {},
-    }
-    for key, default_model in models["reviewers"].items():
-        env_key = f"REVIEW_MODEL_REVIEWER_{key.upper()}"
-        roster["reviewers"][key] = os.environ.get(env_key) or default_model
-    for key, default_model in models["verifiers"].items():
-        env_key = f"REVIEW_MODEL_VERIFIER_{key.upper()}"
-        roster["verifiers"][key] = os.environ.get(env_key) or default_model
-    if overrides:
-        for key in ("lead", "risk"):
-            if overrides.get(key):
-                roster[key] = overrides[key]
-        for section in ("reviewers", "verifiers"):
-            if isinstance(overrides.get(section), dict):
-                for key, val in overrides[section].items():
-                    if val:
-                        roster[section][key] = val
-    return roster
-
-
 def infer_family(model: str, key: str = "", families: Optional[Dict[str, str]] = None) -> str:
     """Infer a model family from the model id; fall back to configured key map."""
     m = (model or "").lower()
@@ -116,36 +95,62 @@ def infer_family(model: str, key: str = "", families: Optional[Dict[str, str]] =
         return "google"
     if "deepseek" in m:
         return "deepseek"
-    if "kimi" in m or "moonshot" in m:
-        return "moonshot"
-    if "glm" in m or "z-ai" in m:
-        return "zhipu"
-    if "grok" in m or "x-ai" in m:
-        return "xai"
+    if "muse-ember" in m or "muse/" in m:
+        return "muse"
+    if "subq" in m or "savant" in m:
+        return "subq"
     if families and key in families:
         return families[key]
     return key or "unknown"
 
 
-def validate_roster(roster: Dict[str, Any], families: Dict[str, str]) -> None:
-    reviewer_keys = sorted(roster["reviewers"].keys())
-    verifier_keys = sorted(roster["verifiers"].keys())
-    if len(reviewer_keys) < 2:
-        raise ValueError("at least two reviewer models from different families are required")
-    reviewer_families = {infer_family(roster["reviewers"][k], k, families) for k in reviewer_keys}
-    verifier_families = {infer_family(roster["verifiers"][k], k, families) for k in verifier_keys}
-    if len(reviewer_families) < 2:
-        raise ValueError(f"reviewers must span at least two model families; got {sorted(reviewer_families)}")
-    for fam in reviewer_families:
-        if verifier_families - {fam} == set():
-            raise ValueError(f"no verifier from a different family than reviewer family '{fam}'")
-    # A reviewer needs a verifier from a different family; also require the
-    # ensemble to have at least two distinct models for the verifiers.
-    if len(set(roster["verifiers"].values())) < 2:
-        raise ValueError("verifiers must use at least two distinct models")
-    for role in ("lead", "risk"):
+def load_model_roster(defaults: Dict[str, Any], overrides: Optional[Dict[str, Any]] = None) -> Dict[str, str]:
+    models = defaults["models"]
+    roster: Dict[str, str] = {}
+    for role in ROLE_ORDER:
+        if role not in models:
+            raise ValueError(f"defaults are missing model role '{role}'")
+        roster[role] = os.environ.get(ROLE_ENV_MAP[role]) or models[role]
+    if overrides:
+        for role in ROLE_ORDER:
+            if overrides.get(role):
+                roster[role] = overrides[role]
+    return roster
+
+
+def validate_roster(roster: Dict[str, str], families: Dict[str, str]) -> None:
+    for role in ROLE_ORDER:
         if not roster.get(role):
             raise ValueError(f"missing model for {role}")
+    bases = {sel.split("#", 1)[0] for sel in roster.values()}
+    if bases != ALLOWED_MODEL_BASES:
+        raise ValueError(
+            "only the three approved models may be used (SubQ Savant 1.4 Free, DeepSeek V4.1 Flash 1214, "
+            f"Muse Ember 1.1); got {sorted(bases)}"
+        )
+    for role, sel in roster.items():
+        if "#" not in sel:
+            raise ValueError(f"model for {role} must select the thinking variant (e.g. #high); got {sel!r}")
+    fam = {role: infer_family(roster[role], role, families) for role in ROLE_ORDER}
+    finder = fam["reviewer"]
+    if fam["risk_reviewer"] != finder:
+        raise ValueError(
+            f"risk reviewer must use the same family as batch reviewers ({finder}); got {fam['risk_reviewer']}"
+        )
+    if fam["orchestrator"] == finder:
+        raise ValueError("orchestrator must use a different family from the batch/risk reviewers")
+    if fam["lead_reviewer"] == finder:
+        raise ValueError("lead reviewer must use a different family from the batch/risk reviewers")
+    if fam["verifier"] == finder:
+        raise ValueError("verifier must use a different family from the reviewer that proposed findings")
+    if fam["verifier_critical"] == finder:
+        raise ValueError("critical verifier must use a different family from the reviewer that proposed findings")
+    if fam["verifier"] == fam["verifier_critical"]:
+        raise ValueError("critical verifier must use a third, distinct family from the regular verifier")
+    if len({fam["verifier"], fam["verifier_critical"], finder}) < 3:
+        raise ValueError(
+            f"reviewer/verifier/critical-verifier roles must span three distinct families; got {sorted(set(fam.values()))}"
+        )
 
 
 def render_config(kit: Path, out: Path, pr_tree: str, context_dir: str, base_url: str,
@@ -156,6 +161,7 @@ def render_config(kit: Path, out: Path, pr_tree: str, context_dir: str, base_url
     families = dict(defaults.get("families") or {})
     roster = load_model_roster(defaults, models_override)
     validate_roster(roster, families)
+    role_family = {role: infer_family(roster[role], role, families) for role in ROLE_ORDER}
     limits = defaults.get("limits") or {}
     max_lines = min(int(limits.get("max_changed_lines", 500)), 500)
     max_rounds = int(limits.get("max_review_rounds", 3))
@@ -178,20 +184,15 @@ def render_config(kit: Path, out: Path, pr_tree: str, context_dir: str, base_url
     agents_dir.mkdir(parents=True, exist_ok=True)
     skills_dir.mkdir(parents=True, exist_ok=True)
 
-    # Copy installed skills (trusted kit copies) into global config skills dir.
     src_skills = kit / ".agents" / "skills"
     if src_skills.is_dir():
         shutil.copytree(src_skills, skills_dir, dirs_exist_ok=True)
 
-    # Provider + MCP config.
     if not base_url:
         raise ValueError("OpenCode Console provider URL is required (OPENCODE_CONSOLE_BASE_URL)")
-    # Cap model output tokens so providers with a low credit ceiling (or
-    # OpenRouter's preflight max_tokens check) do not reject every request.
     output_cap = int(limits.get("model_output_tokens") or 32000)
     catalog = defaults.get("model_catalog") or {}
-    used_models: List[str] = [roster["lead"], roster["risk"]]
-    used_models += list(roster["reviewers"].values()) + list(roster["verifiers"].values())
+    used_models = list(roster.values())
     model_overrides: Dict[str, Any] = {}
     for selector in used_models:
         model_id = selector.split("#", 1)[0]
@@ -236,76 +237,84 @@ def render_config(kit: Path, out: Path, pr_tree: str, context_dir: str, base_url
     (config_dir / "opencode.jsonc").write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
 
     charter = (kit / "prompts" / "review-charter.md").read_text(encoding="utf-8")
-    lead_t = (kit / "prompts" / "lead.md").read_text(encoding="utf-8")
+    orchestrator_t = (kit / "prompts" / "lead.md").read_text(encoding="utf-8")
+    lead_reviewer_t = (kit / "prompts" / "lead-reviewer.md").read_text(encoding="utf-8")
     reviewer_t = (kit / "prompts" / "reviewer.md").read_text(encoding="utf-8")
     risk_t = (kit / "prompts" / "risk-reviewer.md").read_text(encoding="utf-8")
     verifier_t = (kit / "prompts" / "verifier.md").read_text(encoding="utf-8")
 
-    subagent_ids: List[str] = []
-    for key in sorted(roster["reviewers"].keys()):
-        subagent_ids.append(f"reviewer-{key}")
-    subagent_ids.append("risk-reviewer")
-    for key in sorted(roster["verifiers"].keys()):
-        subagent_ids.append(f"verifier-{key}")
+    subagent_ids = ["reviewer-muse", "risk-reviewer", "verifier-deepseek", "verifier-subq", "lead-reviewer"]
 
-    # Lead
-    lead_vals = {
+    # 1) Review orchestrator (agentic delegation only)
+    orch_vals = {
         "PR_NUMBER": pr_number, "HEAD_SHA": head_sha, "BASE_SHA": base_sha, "ROUND": round_no,
         "MAX_ROUNDS": max_rounds, "MAX_LINES": max_lines, "PR_TREE": pr_tree, "CONTEXT_DIR": context_dir,
         "MAX_BATCHES": max_batches, "GRAPH_ENABLED": "enabled" if graph_enabled else "disabled",
+        "ORCHESTRATOR_FAMILY": role_family["orchestrator"],
     }
-    lead_body = charter + "\n\n" + substitute(lead_t, lead_vals)
-    lead_fm = render_frontmatter(
-        "Orchestrates multi-model, evidence-based PR review and outputs a validated JSON report",
-        "primary", roster["lead"],
+    orch_body = charter + "\n\n" + substitute(orchestrator_t, orch_vals)
+    orch_fm = render_frontmatter(
+        f"Review orchestrator / agentic delegation ({role_family['orchestrator']} family) — delegates work and relays the lead reviewer's JSON",
+        "primary", roster["orchestrator"],
         base_permissions(pr_tree, context_dir, subagent_ids, graph_enabled),
     )
-    (agents_dir / "review-lead.md").write_text(lead_fm + "\n" + lead_body, encoding="utf-8")
+    (agents_dir / "review-orchestrator.md").write_text(orch_fm + "\n" + orch_body, encoding="utf-8")
 
-    # Reviewers (one agent per model family)
-    for key in sorted(roster["reviewers"].keys()):
-        agent_id = f"reviewer-{key}"
-        fam = infer_family(roster["reviewers"][key], key, families)
-        vals = {
-            "AGENT_ID": agent_id, "FAMILY": fam, "PR_NUMBER": pr_number,
-            "HEAD_SHA": head_sha, "PR_TREE": pr_tree, "CONTEXT_DIR": context_dir,
-        }
-        body = charter + "\n\n" + substitute(reviewer_t, vals)
-        fm = render_frontmatter(f"Batch reviewer ({fam} family)", "subagent",
-                                roster["reviewers"][key],
+    # 2) Batch reviewer (Muse)
+    rev_vals = {
+        "AGENT_ID": "reviewer-muse", "FAMILY": role_family["reviewer"], "PR_NUMBER": pr_number,
+        "HEAD_SHA": head_sha, "PR_TREE": pr_tree, "CONTEXT_DIR": context_dir,
+    }
+    rev_body = charter + "\n\n" + substitute(reviewer_t, rev_vals)
+    rev_fm = render_frontmatter(f"Batch reviewer ({role_family['reviewer']} family)", "subagent",
+                                roster["reviewer"],
                                 base_permissions(pr_tree, context_dir, None, graph_enabled))
-        (agents_dir / f"{agent_id}.md").write_text(fm + "\n" + body, encoding="utf-8")
+    (agents_dir / "reviewer-muse.md").write_text(rev_fm + "\n" + rev_body, encoding="utf-8")
 
-    # Risk reviewer
-    risk_family = infer_family(roster["risk"], "", families)
+    # 3) Risk / design reviewer (Muse)
     risk_vals = {
-        "AGENT_ID": "risk-reviewer", "FAMILY": risk_family, "PR_NUMBER": pr_number,
+        "AGENT_ID": "risk-reviewer", "FAMILY": role_family["risk_reviewer"], "PR_NUMBER": pr_number,
         "HEAD_SHA": head_sha, "ROUND": round_no, "MAX_ROUNDS": max_rounds, "MAX_LINES": max_lines,
         "PR_TREE": pr_tree, "CONTEXT_DIR": context_dir,
     }
     risk_body = charter + "\n\n" + substitute(risk_t, risk_vals)
-    risk_fm = render_frontmatter(f"Whole-PR risk, design, and intent reviewer ({risk_family} family)",
-                                 "subagent", roster["risk"],
+    risk_fm = render_frontmatter(f"Whole-PR risk, design, and intent reviewer ({role_family['risk_reviewer']} family)",
+                                 "subagent", roster["risk_reviewer"],
                                  base_permissions(pr_tree, context_dir, None, graph_enabled))
     (agents_dir / "risk-reviewer.md").write_text(risk_fm + "\n" + risk_body, encoding="utf-8")
 
-    # Verifiers (one per family)
-    for key in sorted(roster["verifiers"].keys()):
-        agent_id = f"verifier-{key}"
-        fam = infer_family(roster["verifiers"][key], key, families)
+    # 4) Verifiers (DeepSeek for all; SubQ as second verifier on Critical)
+    for agent_id, role in (("verifier-deepseek", "verifier"), ("verifier-subq", "verifier_critical")):
         vals = {
-            "AGENT_ID": agent_id, "FAMILY": fam, "PR_TREE": pr_tree,
+            "AGENT_ID": agent_id, "FAMILY": role_family[role], "PR_TREE": pr_tree,
             "CONTEXT_DIR": context_dir,
         }
-        # Verifiers only need the charter rules relevant to verification.
         body = charter + "\n\n" + substitute(verifier_t, vals)
-        fm = render_frontmatter(f"Adversarial verifier ({fam} family)", "subagent",
-                                roster["verifiers"][key],
+        fm = render_frontmatter(f"Adversarial verifier ({role_family[role]} family)", "subagent",
+                                roster[role],
                                 base_permissions(pr_tree, context_dir, None, graph_enabled))
         (agents_dir / f"{agent_id}.md").write_text(fm + "\n" + body, encoding="utf-8")
 
-    return {"roster": roster, "families": families, "round": round_no, "max_lines": max_lines,
-            "max_rounds": max_rounds, "agents": ["review-lead"] + subagent_ids}
+    # 5) Lead reviewer (DeepSeek) — final reconciliation and JSON report
+    lead_vals = {
+        "AGENT_ID": "lead-reviewer", "FAMILY": role_family["lead_reviewer"], "PR_NUMBER": pr_number,
+        "HEAD_SHA": head_sha, "BASE_SHA": base_sha, "ROUND": round_no, "MAX_ROUNDS": max_rounds,
+        "MAX_LINES": max_lines, "PR_TREE": pr_tree, "CONTEXT_DIR": context_dir,
+    }
+    lead_body = charter + "\n\n" + substitute(lead_reviewer_t, lead_vals)
+    lead_fm = render_frontmatter(f"Lead reviewer ({role_family['lead_reviewer']} family) — reconciles verified findings and writes the final JSON report",
+                                 "subagent", roster["lead_reviewer"],
+                                 base_permissions(pr_tree, context_dir, None, graph_enabled))
+    (agents_dir / "lead-reviewer.md").write_text(lead_fm + "\n" + lead_body, encoding="utf-8")
+
+    return {
+        "roster": roster,
+        "families": role_family,
+        "round": round_no,
+        "max_lines": max_lines,
+        "max_rounds": max_rounds,
+        "agents": ["review-orchestrator", *subagent_ids],
+    }
 
 
 def main(argv: Optional[List[str]] = None) -> int:

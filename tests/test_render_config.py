@@ -34,26 +34,45 @@ class RenderConfigTests(unittest.TestCase):
             base_url="https://opencode.ai/inference/custom/conn_test", graph_enabled=True,
             crg_python="/venv/bin/python", crg_data_dir=str(self.tmp / "crg-data"),
         )
-        self.assertEqual(len(roster["families"]), 3)
+        self.assertEqual(set(roster["roster"].values()), {
+            "opencode/subq-savant-1.4-free#high",
+            "console-openrouter/deepseek/deepseek-v4.1-flash-1214#high",
+            "console-openrouter/meta/muse-ember-1.1#high",
+        })
+        self.assertEqual(roster["families"], {
+            "orchestrator": "subq", "lead_reviewer": "deepseek", "reviewer": "muse",
+            "risk_reviewer": "muse", "verifier": "deepseek", "verifier_critical": "subq",
+        })
         cfg = json.loads((self.out / "opencode" / "opencode.jsonc").read_text())
         self.assertIn("console-openrouter", cfg["providers"])
         self.assertEqual(cfg["providers"]["console-openrouter"]["env"], ["OPENCODE_API_KEY"])
+        # Output token caps only for the Console OpenRouter models; SubQ uses the built-in opencode provider.
+        self.assertEqual(set(cfg["providers"]["console-openrouter"]["models"].keys()),
+                         {"deepseek/deepseek-v4.1-flash-1214", "meta/muse-ember-1.1"})
+        self.assertEqual(cfg["providers"]["console-openrouter"]["models"]["meta/muse-ember-1.1"]["limit"]["output"], 32000)
         self.assertIn("mcp", cfg)
         self.assertIn("crg", cfg["mcp"]["servers"])
         self.assertEqual(cfg["mcp"]["servers"]["crg"]["environment"]["CRG_DATA_DIR"],
                          str(self.tmp / "crg-data"))
         agents = sorted(p.name for p in (self.out / "opencode" / "agents").glob("*.md"))
-        for expected in ["review-lead.md", "reviewer-claude.md", "reviewer-gpt.md", "reviewer-gemini.md",
-                         "risk-reviewer.md", "verifier-claude.md", "verifier-gpt.md", "verifier-gemini.md"]:
+        for expected in ["review-orchestrator.md", "reviewer-muse.md", "risk-reviewer.md",
+                         "verifier-deepseek.md", "verifier-subq.md", "lead-reviewer.md"]:
             self.assertIn(expected, agents)
-        lead = (self.out / "opencode" / "agents" / "review-lead.md").read_text()
-        self.assertNotIn("{{", lead)
-        self.assertIn("round **2 of 3**", lead)
-        self.assertIn("reviewer-claude", lead)
-        self.assertIn('action: "subagent"', lead)
-        self.assertIn('resource: "reviewer-claude"', lead)
-        self.assertIn('action: "edit"', lead) if False else None
-        self.assertIn('action: "*"', lead)
+        self.assertEqual(len(agents), 6)
+        orch = (self.out / "opencode" / "agents" / "review-orchestrator.md").read_text()
+        self.assertNotIn("{{", orch)
+        self.assertIn('model: "opencode/subq-savant-1.4-free#high"', orch)
+        self.assertIn("round **2 of 3**", orch)
+        for sub in ("reviewer-muse", "risk-reviewer", "verifier-deepseek", "verifier-subq", "lead-reviewer"):
+            self.assertIn(f'resource: "{sub}"', orch)
+        self.assertIn('action: "subagent"', orch)
+        self.assertIn('action: "*"', orch)
+        self.assertIn(str(self.pr_tree), orch)
+        reviewer = (self.out / "opencode" / "agents" / "reviewer-muse.md").read_text()
+        self.assertIn('model: "console-openrouter/meta/muse-ember-1.1#high"', reviewer)
+        self.assertNotIn('resource: "reviewer-muse"', reviewer)  # no subagents for subagents
+        lead = (self.out / "opencode" / "agents" / "lead-reviewer.md").read_text()
+        self.assertIn('model: "console-openrouter/deepseek/deepseek-v4.1-flash-1214#high"', lead)
         self.assertIn(str(self.pr_tree), lead)
         self.assertTrue((self.out / "opencode" / "skills" / "code-review" / "SKILL.md").exists())
         self.assertTrue((self.out / "opencode" / "skills" / "code-review-and-quality" / "SKILL.md").exists())
@@ -70,25 +89,35 @@ class RenderConfigTests(unittest.TestCase):
         )
         cfg = json.loads((self.out / "opencode" / "opencode.jsonc").read_text())
         self.assertNotIn("mcp", cfg)
-        lead = (self.out / "opencode" / "agents" / "review-lead.md").read_text()
-        self.assertIn("Code graph: disabled", lead)
+        orch = (self.out / "opencode" / "agents" / "review-orchestrator.md").read_text()
+        self.assertIn("Code graph: disabled", orch)
 
     def test_requires_base_url(self):
         with self.assertRaises(ValueError):
             rc.render_config(kit=KIT, out=self.out, pr_tree=str(self.pr_tree), context_dir=str(self.ctx),
                              base_url="", graph_enabled=False)
 
-    def test_roster_requires_multiple_families(self):
-        bad = {
-            "lead": "console-openrouter/anthropic/claude-opus-5.5#high",
-            "risk": "console-openrouter/anthropic/claude-opus-5.5#high",
-            "reviewers": {"claude": "console-openrouter/anthropic/claude-opus-5.5#high",
-                          "gpt": "console-openrouter/anthropic/claude-sonnet-5.5#high"},
-            "verifiers": {"claude": "console-openrouter/anthropic/claude-opus-5.5#high",
-                          "gpt": "console-openrouter/anthropic/claude-sonnet-5.5#high"},
+    def test_roster_rejects_other_models_and_requires_thinking_variant(self):
+        good = {
+            "orchestrator": "opencode/subq-savant-1.4-free#high",
+            "lead_reviewer": "console-openrouter/deepseek/deepseek-v4.1-flash-1214#high",
+            "reviewer": "console-openrouter/meta/muse-ember-1.1#high",
+            "risk_reviewer": "console-openrouter/meta/muse-ember-1.1#high",
+            "verifier": "console-openrouter/deepseek/deepseek-v4.1-flash-1214#high",
+            "verifier_critical": "opencode/subq-savant-1.4-free#high",
         }
+        fam = {"orchestrator": "subq", "lead_reviewer": "deepseek", "reviewer": "muse",
+               "risk_reviewer": "muse", "verifier": "deepseek", "verifier_critical": "subq"}
+        rc.validate_roster(good, fam)
+        bad_model = dict(good, reviewer="console-openrouter/anthropic/claude-opus-5.5#high")
         with self.assertRaises(ValueError):
-            rc.validate_roster(bad, {"claude": "anthropic", "gpt": "openai"})
+            rc.validate_roster(bad_model, fam)
+        no_variant = dict(good, reviewer="console-openrouter/meta/muse-ember-1.1")
+        with self.assertRaises(ValueError):
+            rc.validate_roster(no_variant, fam)
+        same_verifier = dict(good, verifier="console-openrouter/meta/muse-ember-1.1#high")
+        with self.assertRaises(ValueError):
+            rc.validate_roster(same_verifier, fam)
 
 
 if __name__ == "__main__":

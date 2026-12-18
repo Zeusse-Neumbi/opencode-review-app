@@ -3,7 +3,7 @@
 ## 1. Prerequisites
 
 - GitHub repository with Actions enabled. The kit repo is referenced by reusable workflow calls; product repos call it by pinned commit SHA.
-- **OpenCode Console** workspace with at least two model families enabled (default roster uses Anthropic Claude, OpenAI GPT, and Google Gemini via a Console-connected OpenRouter provider).
+- **OpenCode Console** workspace with the fixed three-model roster available: SubQ Savant 1.4 Free (`opencode` provider/free model), DeepSeek V4.1 Flash 1214 and Muse Ember 1.1 (via the Console-connected OpenRouter provider).
 - An OpenCode Console **service account** API key (`oc_sk_...`) with `Models: Request` permission (Models only preset).
 - The Console **provider connection URL** for your connected OpenRouter provider:
   - In OpenCode Console → Providers → open the connected provider; copy the Console API URL, e.g. `https://opencode.ai/inference/custom/conn_...`.
@@ -26,7 +26,7 @@ Repository settings → Secrets and variables → Actions:
 
 - **Secret** `OPENCODE_API_KEY`: Console service-account key (models request only).
 - **Variable** `OPENCODE_CONSOLE_BASE_URL`: Console provider connection URL.
-- Optional model override variables (see README).
+- Models are fixed by policy (SubQ Savant 1.4 Free, DeepSeek V4.1 Flash 1214, Muse Ember 1.1, all `#high`); do not override with other models.
 
 Install the two caller workflows:
 
