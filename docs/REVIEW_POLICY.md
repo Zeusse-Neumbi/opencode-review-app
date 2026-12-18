@@ -17,7 +17,7 @@ Prefer deleting complexity over moving it. Every new abstraction, flag, layer, o
 ## Hard PR rules
 
 1. **Single purpose.** Mixed/out-of-scope changes are a Major `Simplicity & Scope` finding and must be split.
-2. **500 changed-line cap.** Additions + deletions excluding lockfiles/generated/vendored files, computed by `pr_context.py` from git numstat. Exceeding 500 counted lines is a deterministic Major policy blocker regardless of model output. The PR-length answer is forced to `no` and must include a concrete split plan.
+2. **500 changed-line cap.** Additions + deletions excluding lockfiles/generated/vendored files, computed by `pr_context.py` from git numstat — or by a trusted base-branch `size_policy` script when the repository defines one (e.g., MMO's `scripts/check_pr_size.sh` code-LOC rule). Exceeding 500 counted lines is a deterministic Major policy blocker regardless of model output. The PR-length answer is forced to `no` and must include a concrete split plan.
 3. **No drive-by changes.** Unrelated refactors, formatting, or dependency bumps are not accepted.
 
 ## Mandatory questions answered on every PR

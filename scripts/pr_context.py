@@ -17,6 +17,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
@@ -277,6 +278,68 @@ def load_defaults() -> Dict[str, Any]:
     return json.loads(DEFAULTS_PATH.read_text(encoding="utf-8"))
 
 
+def run_repo_size_policy(repo_dir: Path, merge_base: str, head_sha: str,
+                         size_cfg: Dict[str, Any]) -> Dict[str, Any]:
+    """Run a trusted base-branch script that computes the repository's size policy.
+
+    The script content is loaded from the merge-base commit (never the PR head)
+    and executed with the merge-base and head commits as positional arguments,
+    matching scripts such as mmo-server-challenge's check_pr_size.sh <BASE> <HEAD>.
+    """
+    rel_path = size_cfg.get("path")
+    if size_cfg.get("type") != "repo_script" or not isinstance(rel_path, str):
+        return {"ok": False, "error": "unsupported size_policy config (expected type 'repo_script' + path)"}
+    if not rel_path or rel_path.startswith("/") or ".." in Path(rel_path).parts:
+        return {"ok": False, "error": f"invalid size_policy path: {rel_path!r}"}
+    if not rel_path.endswith(".sh"):
+        return {"ok": False, "error": "only .sh repo_script size policies are supported"}
+    script = git(["show", f"{merge_base}:{rel_path}"], cwd=repo_dir, check=False, text=False)
+    if script.returncode != 0 or not script.stdout:
+        return {"ok": False, "error": f"size_policy script not found in base commit: {rel_path}"}
+    if len(script.stdout) > 500_000:
+        return {"ok": False, "error": "size_policy script is unexpectedly large"}
+    pattern = size_cfg.get("pattern") or r"total changed code LOC\s*=\s*(\d+)"
+    try:
+        regex = re.compile(pattern, flags=re.IGNORECASE)
+    except re.error as exc:
+        return {"ok": False, "error": f"invalid size_policy pattern: {exc}"}
+    script_path = ""
+    try:
+        with tempfile.NamedTemporaryFile("wb", prefix="review-size-policy-", suffix=".sh", delete=False) as fh:
+            fh.write(script.stdout)
+            script_path = fh.name
+        proc = subprocess.run(
+            ["bash", script_path, merge_base, head_sha],
+            cwd=str(repo_dir), capture_output=True, text=True, timeout=120,
+        )
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "error": f"size_policy execution failed: {type(exc).__name__}: {exc}"}
+    finally:
+        if script_path:
+            try:
+                os.unlink(script_path)
+            except OSError:
+                pass
+    output = (proc.stdout or "") + "\n" + (proc.stderr or "")
+    m = regex.search(output)
+    if not m:
+        tail = output.strip()[-800:]
+        return {"ok": False, "error": f"size_policy produced no countable total (exit {proc.returncode}): {tail}"}
+    try:
+        counted = int(m.group(1))
+    except (TypeError, ValueError):
+        return {"ok": False, "error": f"size_policy total was not an integer: {m.group(1)!r}"}
+    limit_m = re.search(r"limit\s+(\d+)", output, flags=re.IGNORECASE)
+    return {
+        "ok": True,
+        "counted": counted,
+        "source": f"repo_script:{rel_path}",
+        "limit": int(limit_m.group(1)) if limit_m else None,
+        "exit_code": proc.returncode,
+        "output_tail": output.strip()[-1200:],
+    }
+
+
 def write_skip(ctx_dir: Path, meta: Dict[str, Any], github_output: Optional[str], reason: str) -> None:
     meta = dict(meta)
     meta.update({"skip": True, "skip_reason": reason})
@@ -459,7 +522,35 @@ def build_context(args: argparse.Namespace) -> int:
     changed_lines = {
         **totals, "limit": max_lines, "breakdown": breakdown,
         "excluded_globs_count": len(exclude_globs), "generated_or_lock_excluded": totals["excluded_files"],
+        "counted_source": "generic_numstat",
     }
+    # Optional repository-defined size policy (trusted base-branch script).
+    size_policy_info: Optional[Dict[str, Any]] = None
+    size_cfg = repo_cfg.get("size_policy") if isinstance(repo_cfg.get("size_policy"), dict) else None
+    if size_cfg:
+        policy_result = run_repo_size_policy(repo_dir, merge_base, head_sha, size_cfg)
+        size_policy_info = {
+            "type": "repo_script",
+            "path": size_cfg.get("path"),
+            "ok": bool(policy_result.get("ok")),
+            "error": policy_result.get("error"),
+            "exit_code": policy_result.get("exit_code"),
+        }
+        if policy_result.get("ok"):
+            changed_lines["generic_counted"] = totals["counted"]
+            changed_lines["counted"] = int(policy_result["counted"])
+            changed_lines["counted_source"] = policy_result.get("source") or "repo_script"
+            size_policy_info.update({
+                "counted": int(policy_result["counted"]),
+                "reported_limit": policy_result.get("limit"),
+                "output_tail": policy_result.get("output_tail"),
+            })
+            print(f"size_policy applied: counted={changed_lines['counted']} "
+                  f"(generic={totals['counted']}) source={changed_lines['counted_source']}")
+        else:
+            changed_lines["counted_source"] = "generic_numstat_fallback"
+            size_policy_info["fallback_reason"] = policy_result.get("error")
+            print(f"Warning: size_policy failed, using generic count: {policy_result.get('error')}", file=sys.stderr)
 
     diff_text = git(["diff", "--no-ext-diff", "--no-color", "--unified=3", "--find-renames", merge_base, head_sha],
                     cwd=repo_dir).stdout
@@ -590,6 +681,7 @@ def build_context(args: argparse.Namespace) -> int:
         "counted_files": [f["path"] for f in files if not f["excluded_from_size"]],
         "excluded_files": [f["path"] for f in files if f["excluded_from_size"]],
         "graph_status": graph_status,
+        "size_policy": size_policy_info,
         "diff_truncated": diff_truncated,
         "skip": False,
     }

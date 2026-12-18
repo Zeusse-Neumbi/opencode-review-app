@@ -129,6 +129,76 @@ class PrContextIntegrationTests(unittest.TestCase):
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
+    def test_repo_script_size_policy_overrides_generic_count(self):
+        tmp = Path(tempfile.mkdtemp(prefix="ctx-policy-"))
+        try:
+            origin = tmp / "origin.git"
+            subprocess.run(["git", "init", "--bare", "-q", str(origin)], check=True)
+            work = tmp / "work"
+            work.mkdir()
+            git(work, "init", "-q", "-b", "main")
+            (work / ".opencode" / "review").mkdir(parents=True)
+            (work / ".opencode" / "review" / "config.json").write_text(json.dumps({
+                "size_policy": {"type": "repo_script", "path": "scripts/check_pr_size.sh"},
+            }))
+            (work / "scripts").mkdir()
+            (work / "scripts" / "check_pr_size.sh").write_text(
+                "#!/usr/bin/env bash\n"
+                "set -euo pipefail\n"
+                "total=$(git diff --numstat \"$1\" \"$2\" | awk -F'\\t' '$3 ~ /\\.py$/ {t += $1 + $2} END {print t+0}')\n"
+                "echo \"check_pr_size: total changed code LOC = $total (limit 500)\"\n"
+                "[ \"$total\" -le 500 ]\n"
+            )
+            (work / "app.py").write_text("a = 1\nb = 2\nc = 3\n")
+            git(work, "add", ".")
+            git(work, "commit", "-qm", "base")
+            git(work, "remote", "add", "origin", str(origin))
+            git(work, "push", "-q", "origin", "main")
+            git(origin, "symbolic-ref", "HEAD", "refs/heads/main")
+            git(work, "checkout", "-qb", "feature")
+            (work / "app.py").write_text("a = 1\nb = 20\nc = 3\nd = 4\n")
+            (work / "docs").mkdir()
+            (work / "docs" / "notes.md").write_text("\n".join(f"doc line {i}" for i in range(40)) + "\n")
+            (work / "data.csv").write_text("\n".join(f"row,{i}" for i in range(40)) + "\n")
+            git(work, "add", ".")
+            git(work, "commit", "-qm", "change")
+            head_sha = git(work, "rev-parse", "HEAD").stdout.strip()
+            base_sha = git(work, "rev-parse", "main").stdout.strip()
+            git(work, "push", "-q", "origin", "feature")
+            git(work, "update-ref", "refs/pull/43/head", head_sha)
+            git(work, "push", "-q", "origin", "refs/pull/43/head:refs/pull/43/head")
+            ws = tmp / "workspace"
+            subprocess.run(["git", "clone", "-q", str(origin), str(ws)], check=True)
+            git(ws, "config", "user.email", "t@t")
+            git(ws, "config", "user.name", "t")
+            pr = {
+                "number": 43, "state": "open", "draft": False, "title": "Policy test",
+                "body": "", "html_url": "", "user": {"login": "dev"}, "labels": [],
+                "head": {"sha": head_sha, "ref": "feature", "repo": {"full_name": "o/r", "fork": False}},
+                "base": {"sha": base_sha, "ref": "main", "repo": {"full_name": "o/r"}},
+            }
+            fake = FakeGH(pr)
+            args = Namespace(
+                repo="o/r", run_id="", pr_number=43, head_sha="", repo_dir=str(ws),
+                worktree=str(tmp / "pr-tree"), output=str(tmp / "context"),
+                crg_bin="", crg_data_dir="", no_graph=True, github_output="",
+            )
+            with mock.patch.object(pc, "GitHub", lambda: fake), \
+                 mock.patch.object(pc, "build_existing_review_payload", lambda *a, **k: {
+                     "round": 1, "is_new_head": True, "existing_findings": []}):
+                rc = pc.build_context(args)
+            self.assertEqual(rc, 0)
+            meta = json.loads((tmp / "context" / "meta.json").read_text())
+            # Generic count includes docs/data (>= 80 lines); policy counts only .py (+2/-1 = 3).
+            self.assertGreater(meta["changed_lines"]["generic_counted"], 50)
+            self.assertEqual(meta["changed_lines"]["counted"], 3)
+            self.assertEqual(meta["changed_lines"]["counted_source"], "repo_script:scripts/check_pr_size.sh")
+            self.assertTrue(meta["size_policy"]["ok"])
+            self.assertEqual(meta["size_policy"]["counted"], 3)
+            self.assertEqual(meta["size_policy"]["path"], "scripts/check_pr_size.sh")
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
     def test_stale_head_skips(self):
         tmp = Path(tempfile.mkdtemp(prefix="ctx-skip-"))
         try:
