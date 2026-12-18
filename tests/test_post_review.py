@@ -258,7 +258,12 @@ class PostReviewTests(unittest.TestCase):
     def test_dry_run_posts_nothing(self):
         gh = FakeGitHub()
         rep = make_report("a" * 40)
-        pr_mod.post_review(gh, REPO, 42, "a" * 40, rep, mod_meta("a" * 40, 1), dry_run=True)
+        import contextlib
+        import io
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            pr_mod.post_review(gh, REPO, 42, "a" * 40, rep, mod_meta("a" * 40, 1), dry_run=True)
+        self.assertIn("DRY RUN:", buf.getvalue())
         self.assertEqual(gh.reviews, [])
         self.assertEqual(gh.issue_comments, [])
         self.assertEqual(gh.check_runs, [])

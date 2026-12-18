@@ -140,6 +140,21 @@ class ValidateReportTests(unittest.TestCase):
         self.assertEqual(out["verdict"]["status"], "blocked")
         self.assertTrue(any("Merge risk" in f["title"] for f in out["findings"]))
 
+    def test_critical_requires_two_non_finder_families(self):
+        rep = base_report(findings=[finding(
+            fingerprint="eeeeeeeeeeeeeeee", severity="critical",
+            verification={"status": "confirmed", "verifiers": ["verifier-gpt"],
+                          "verifier_families": ["openai"], "notes": "one verifier"},
+        )])
+        with self.assertRaises(vr.ReportValidationError):
+            vr.validate_report(rep, make_meta())
+        rep["findings"][0]["verification"] = {
+            "status": "confirmed", "verifiers": ["verifier-gpt", "verifier-gemini"],
+            "verifier_families": ["openai", "google"], "notes": "two families",
+        }
+        out = vr.validate_report(rep, make_meta())
+        self.assertEqual(out["verdict"]["status"], "blocked")
+
     def test_fingerprint_is_stable(self):
         a = vr.normalize_fingerprint(None, "src/a.py", "Maintainability", "  Unused   import ")
         b = vr.normalize_fingerprint(None, "src/a.py", "Maintainability", "unused import")

@@ -498,6 +498,11 @@ def validate_report(report: Dict[str, Any], meta: Dict[str, Any], max_lines: int
             raise ReportValidationError(
                 f"finding {f['fingerprint']} verifier families do not differ from finder family '{finder}'"
             )
+        other_families = families - ({finder} if finder else set())
+        if f["severity"] == "critical" and len(other_families) < 2:
+            raise ReportValidationError(
+                f"critical finding {f['fingerprint']} requires confirmation from two different non-finder families"
+            )
 
     summary = normalize_summary(report.get("summary"))
     blast = validate_blast_radius(report.get("blast_radius"))
