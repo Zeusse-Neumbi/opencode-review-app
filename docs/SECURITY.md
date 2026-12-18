@@ -40,10 +40,10 @@ To skip the review, an attacker would have to prevent the unprivileged workflow 
 - A compromised model/provider can still emit misleading review text; that is why findings are cross-verified by different families and posted as suggestions/reviews, not as automatic merges. The bot never approves or merges.
 - GitHub `GITHUB_TOKEN` limitations: if `REQUEST_CHANGES` is rejected by the API, the code falls back to a `COMMENT` review; the failed check run and rejection label still mark the rejection.
 - Branch protection and environment approvals are the real merge gate. Do not auto-merge on the `OpenCode Review` check alone without human policy.
-- The service-account key should have only `Models: Read/Request`; do not grant workspace management scopes. Set an expiry and rotate it.
+- Use an `OPENCODE_API_KEY` limited to OpenCode Go model access (least privilege, with an expiry where supported); rotate it if compromised.
 - Dependencies are pinned: GitHub Actions by full commit SHA, `@opencode/cli` by version input (default `2.4.3`), `code-review-graph==2.4.0.1`, and skills by commit in `skills-lock.json`.
 
 ## Incident-response notes
 
-- If the key leaks, rotate the Console service-account key and update the `OPENCODE_API_KEY` secret.
+- If the key leaks, rotate the OpenCode API key and update the `OPENCODE_API_KEY` secret.
 - The kit workflow files and scripts are read from the pinned `kit_ref`; if the kit repo is compromised, rotate secrets and audit the pinned SHAs in caller workflows.

@@ -41,9 +41,8 @@ def main() -> int:
             text = text.replace(old, new)
         dst.write_text(text, encoding="utf-8")
         print(f"wrote {dst}")
-    print("\nNext: add the secret and variable in GitHub repository settings:")
-    print("  secret   OPENCODE_API_KEY")
-    print("  variable OPENCODE_CONSOLE_BASE_URL")
+    print("\nNext: add the secret in GitHub repository settings:")
+    print("  secret   OPENCODE_API_KEY (OpenCode Go access)")
     return 0
 
 

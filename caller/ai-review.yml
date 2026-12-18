@@ -5,8 +5,7 @@ name: AI Review
 # with secrets and write permissions, so untrusted fork PRs cannot alter it.
 #
 # Repository requirements:
-#   - Secret  OPENCODE_API_KEY              OpenCode Console service-account key
-#   - Variable OPENCODE_CONSOLE_BASE_URL    Console provider connection URL
+#   - Secret  OPENCODE_API_KEY              OpenCode API key with access to the OpenCode Go models
 
 on:
   workflow_run:

@@ -7,17 +7,14 @@
     "max_review_rounds": 3,
     "model_output_tokens": 32000
   },
-  "model_catalog": {
-    "deepseek/deepseek-v4.1-flash-1214": {"context": 1048576, "output": 393216},
-    "meta/muse-ember-1.1": {"context": 1048576, "output": 524288}
-  },
+  "model_catalog": {},
   "models": {
-    "orchestrator": "opencode/subq-savant-1.4-free#high",
-    "lead_reviewer": "console-openrouter/deepseek/deepseek-v4.1-flash-1214#high",
-    "reviewer": "console-openrouter/meta/muse-ember-1.1#high",
-    "risk_reviewer": "console-openrouter/meta/muse-ember-1.1#high",
-    "verifier": "console-openrouter/deepseek/deepseek-v4.1-flash-1214#high",
-    "verifier_critical": "opencode/subq-savant-1.4-free#high"
+    "orchestrator": "opencode-go/subq-savant-1.4-free#high",
+    "lead_reviewer": "opencode-go/deepseek-v4.1-flash#high",
+    "reviewer": "opencode-go/muse-ember-1.1#high",
+    "risk_reviewer": "opencode-go/muse-ember-1.1#high",
+    "verifier": "opencode-go/deepseek-v4.1-flash#high",
+    "verifier_critical": "opencode-go/subq-savant-1.4-free#high"
   },
   "families": {
     "orchestrator": "subq",

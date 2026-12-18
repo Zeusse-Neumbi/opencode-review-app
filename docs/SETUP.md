@@ -3,14 +3,13 @@
 ## 1. Prerequisites
 
 - GitHub repository with Actions enabled. The kit repo is referenced by reusable workflow calls; product repos call it by pinned commit SHA.
-- **OpenCode Console** workspace with the fixed three-model roster available: SubQ Savant 1.4 Free (`opencode` provider/free model), DeepSeek V4.1 Flash 1214 and Muse Ember 1.1 (via the Console-connected OpenRouter provider).
-- An OpenCode Console **service account** API key (`oc_sk_...`) with `Models: Request` permission (Models only preset).
-- The Console **provider connection URL** for your connected OpenRouter provider:
-  - In OpenCode Console → Providers → open the connected provider; copy the Console API URL, e.g. `https://opencode.ai/inference/custom/conn_...`.
-  - The key is billed to the service account/workspace; usage counts against workspace budgets.
+- **OpenCode Go** access for the fixed three-model roster: `opencode-go/subq-savant-1.4-free#high`, `opencode-go/deepseek-v4.1-flash#high` (DeepSeek V4.1 Flash 1214), and `opencode-go/muse-ember-1.1#high` (Muse Ember 1.1). No OpenRouter provider is used.
+- An **OpenCode API key** (`oc_sk_...`) for the workspace with OpenCode Go access and sufficient credits/limits.
 - Node.js/npm on `ubuntu-latest` (preinstalled) and Python 3.12 via `actions/setup-python`.
 
 ## 2. Pin the kit
+
+Only `OPENCODE_API_KEY` (OpenCode Go access) is needed; there is no provider URL variable.
 
 Push this repository and take the full 40-character SHA of the commit you want product repos to use. The reusable workflows are referenced at that SHA; bump it deliberately when updating the kit.
 
@@ -24,9 +23,8 @@ git rev-parse HEAD
 
 Repository settings → Secrets and variables → Actions:
 
-- **Secret** `OPENCODE_API_KEY`: Console service-account key (models request only).
-- **Variable** `OPENCODE_CONSOLE_BASE_URL`: Console provider connection URL.
-- Models are fixed by policy (SubQ Savant 1.4 Free, DeepSeek V4.1 Flash 1214, Muse Ember 1.1, all `#high`); do not override with other models.
+- **Secret** `OPENCODE_API_KEY`: OpenCode API key with OpenCode Go access.
+- Models are fixed by policy (SubQ Savant 1.4 Free, DeepSeek V4.1 Flash 1214, Muse Ember 1.1, all `#high` via `opencode-go`); do not override with other models.
 
 Install the two caller workflows:
 
@@ -105,9 +103,8 @@ The two skills are also installed globally under `~/.agents/skills/` with projec
 |---|---|
 | `Review skipped: ... draft` | Draft PR; mark ready for review |
 | `workflow_run` did not trigger | Caller workflows not on default branch or workflow name mismatch |
-| `Set ... OPENCODE_CONSOLE_BASE_URL` | Missing repo/org variable |
-| `Set ... OPENCODE_API_KEY` | Missing secret or service account lacks `Models: Request` |
-| `configured models are not available in CI` | Provider URL/workspace does not enable the configured models, or override variables point at unknown IDs |
+| `Set ... OPENCODE_API_KEY` | Missing secret or key lacks OpenCode Go access |
+| `configured models are not available in CI` | Key/workspace does not include the OpenCode Go models |
 | Graph status `unavailable` | code-review-graph build/detect failed; review still runs without graph evidence |
 | Review report validation failed | Model output did not satisfy the schema or cross-family verification; inspect the `Validate review report` step log and re-run |
 | Inline comments missing | Findings could not be anchored to diff lines (or inline review rejected by GitHub); they remain in the summary table |

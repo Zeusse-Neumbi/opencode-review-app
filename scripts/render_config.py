@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """Render the trusted OpenCode config, agents, and skills for a review run.
 
-Model policy (strict): only these three models, all on the high thinking variant:
-  - orchestration / agentic delegation : opencode/subq-savant-1.4-free#high
-  - lead reviewer + verification       : console-openrouter/deepseek/deepseek-v4.1-flash-1214#high
-  - other review agents + critical check: console-openrouter/meta/muse-ember-1.1#high
+Model policy (strict, via the built-in OpenCode Go provider — no OpenRouter): only these
+three models, all on the high thinking variant:
+  - orchestration / agentic delegation : opencode-go/subq-savant-1.4-free#high
+  - lead reviewer + verification       : opencode-go/deepseek-v4.1-flash#high (DeepSeek V4.1 Flash 1214)
+  - other review agents                : opencode-go/muse-ember-1.1#high
     (critical second verifier uses the SubQ model)
 """
 
@@ -28,9 +29,9 @@ ROLE_ENV_MAP = {
 }
 ROLE_ORDER = ("orchestrator", "lead_reviewer", "reviewer", "risk_reviewer", "verifier", "verifier_critical")
 ALLOWED_MODEL_BASES = {
-    "opencode/subq-savant-1.4-free",
-    "console-openrouter/deepseek/deepseek-v4.1-flash-1214",
-    "console-openrouter/meta/muse-ember-1.1",
+    "opencode-go/subq-savant-1.4-free",
+    "opencode-go/deepseek-v4.1-flash",
+    "opencode-go/muse-ember-1.1",
 }
 
 
@@ -188,8 +189,12 @@ def render_config(kit: Path, out: Path, pr_tree: str, context_dir: str, base_url
     if src_skills.is_dir():
         shutil.copytree(src_skills, skills_dir, dirs_exist_ok=True)
 
-    if not base_url:
-        raise ValueError("OpenCode Console provider URL is required (OPENCODE_CONSOLE_BASE_URL)")
+    config: Dict[str, Any] = {
+        "$schema": "https://opencode.ai/config.json",
+    }
+    # All current models use the built-in OpenCode Go provider (OPENCODE_API_KEY).
+    # Optionally allow a Console OpenRouter provider only if a role explicitly uses
+    # a console-openrouter model (kept for compatibility; not used by the roster).
     output_cap = int(limits.get("model_output_tokens") or 32000)
     catalog = defaults.get("model_catalog") or {}
     used_models = list(roster.values())
@@ -208,19 +213,19 @@ def render_config(kit: Path, out: Path, pr_tree: str, context_dir: str, base_url
                     "output": min(int(meta_limit["output"]), output_cap),
                 }
             }
-    provider_cfg: Dict[str, Any] = {
-        "name": "OpenCode Console / OpenRouter",
-        "env": ["OPENCODE_API_KEY"],
-        "package": "@opencode/ai/providers/openrouter",
-        "canonical": "openrouter",
-        "settings": {"baseURL": base_url},
-    }
-    if model_overrides:
-        provider_cfg["models"] = model_overrides
-    config: Dict[str, Any] = {
-        "$schema": "https://opencode.ai/config.json",
-        "providers": {"console-openrouter": provider_cfg},
-    }
+    if any(sel.startswith("console-openrouter/") for sel in used_models):
+        if not base_url:
+            raise ValueError("OpenCode Console provider URL is required for console-openrouter models (OPENCODE_CONSOLE_BASE_URL)")
+        provider_cfg: Dict[str, Any] = {
+            "name": "OpenCode Console / OpenRouter",
+            "env": ["OPENCODE_API_KEY"],
+            "package": "@opencode/ai/providers/openrouter",
+            "canonical": "openrouter",
+            "settings": {"baseURL": base_url},
+        }
+        if model_overrides:
+            provider_cfg["models"] = model_overrides
+        config["providers"] = {"console-openrouter": provider_cfg}
     if graph_enabled and crg_python:
         tools = ",".join(crg_tools or (defaults.get("graph") or {}).get("mcp_tools") or [])
         server: Dict[str, Any] = {

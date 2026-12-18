@@ -67,21 +67,20 @@ Product repo                                          This kit repo (pinned SHA)
 
 Only these three models are allowed; validation fails if any role selects another model or omits the thinking variant:
 
-| Role | Model |
+| Role | Model (OpenCode Go provider) |
 |---|---|
-| Orchestrator / agentic delegation + Critical second verifier | `opencode/subq-savant-1.4-free#high` |
-| Lead reviewer + regular verifier | `console-openrouter/deepseek/deepseek-v4.1-flash-1214#high` |
-| Batch reviewers + risk reviewer | `console-openrouter/meta/muse-ember-1.1#high` |
+| Orchestrator / agentic delegation + Critical second verifier | `opencode-go/subq-savant-1.4-free#high` |
+| Lead reviewer + regular verifier | `opencode-go/deepseek-v4.1-flash#high` (DeepSeek V4.1 Flash 1214) |
+| Batch reviewers + risk reviewer | `opencode-go/muse-ember-1.1#high` |
 
-The DeepSeek/Muse Console OpenRouter calls are capped at 32k output tokens to avoid provider preflight `max_tokens` rejections. SubQ is available through the built-in `opencode` provider using `OPENCODE_API_KEY`.
+All three models are provided by the built-in **OpenCode Go** provider using the `OPENCODE_API_KEY` secret; no OpenRouter/Console provider URL is needed.
 
 ## Quick start
 
 1. Push this kit to a repository (the reusable workflow references `Zeusse-Neumbi/opencode-review-app`; update `caller/` and `review.yml` if you rename/fork it).
-2. In the OpenCode Console, create a **service account** key with `Models: Request` and copy the Console provider connection URL from the connected provider page (`https://opencode.ai/inference/custom/conn_...`).
+2. Obtain an **OpenCode API key** with access to the OpenCode Go models (SubQ Savant 1.4 Free, DeepSeek V4.1 Flash 1214, Muse Ember 1.1). No OpenRouter provider is needed.
 3. In each product repository, add:
-   - secret `OPENCODE_API_KEY` = Console service-account key
-   - variable `OPENCODE_CONSOLE_BASE_URL` = Console provider connection URL
+   - secret `OPENCODE_API_KEY` = your OpenCode API key
 4. Install the two caller workflows with a pinned kit commit SHA:
    ```bash
    python3 scripts/install_caller.py --repo-dir /path/to/product-repo --kit-sha <full-40-char-sha>

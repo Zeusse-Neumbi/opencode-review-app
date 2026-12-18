@@ -26,8 +26,8 @@ def validate_models(config_dir: Path, roster_path: Optional[str] = None, timeout
     else:
         roster = load_model_roster(defaults)
     validate_roster(roster, dict(defaults.get("families") or {}))
-    if "providers" not in cfg:
-        raise RuntimeError("no providers configured")
+    if any(sel.startswith("console-openrouter/") for sel in roster.values()) and "providers" not in cfg:
+        raise RuntimeError("no console-openrouter provider configured for console-openrouter models")
     env = dict(os.environ)
     env["XDG_CONFIG_HOME"] = str(config_dir)
     env.setdefault("OPENCODE_DISABLE_PROJECT_CONFIG", "1")
@@ -48,7 +48,7 @@ def validate_models(config_dir: Path, roster_path: Optional[str] = None, timeout
         if base_model not in available:
             missing.append({"role": role, "model": model})
     if missing:
-        sample = sorted(m for m in available if any(x in m for x in ("console-openrouter/", "opencode/")))[:20]
+        sample = sorted(m for m in available if "opencode-go/" in m)[:20]
         raise RuntimeError(f"configured models are not available in CI: {missing}; available sample: {sample}")
     # Family separation and distinct models are validated by validate_roster.
     return {"available_count": len(available), "required": required}
