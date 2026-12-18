@@ -137,6 +137,26 @@ class PrContextIntegrationTests(unittest.TestCase):
             work = tmp / "work"
             work.mkdir()
             git(work, "init", "-q", "-b", "main")
+            (work / "app.py").write_text("a = 1\nb = 2\nc = 3\n")
+            git(work, "add", ".")
+            git(work, "commit", "-qm", "initial base")
+            git(work, "remote", "add", "origin", str(origin))
+            git(work, "push", "-q", "origin", "main")
+            git(origin, "symbolic-ref", "HEAD", "refs/heads/main")
+            # PR branch is created BEFORE the review config/script exist on main.
+            git(work, "checkout", "-qb", "feature")
+            (work / "app.py").write_text("a = 1\nb = 20\nc = 3\nd = 4\n")
+            (work / "docs").mkdir()
+            (work / "docs" / "notes.md").write_text("\n".join(f"doc line {i}" for i in range(40)) + "\n")
+            (work / "data.csv").write_text("\n".join(f"row,{i}" for i in range(40)) + "\n")
+            git(work, "add", ".")
+            git(work, "commit", "-qm", "change")
+            head_sha = git(work, "rev-parse", "HEAD").stdout.strip()
+            git(work, "push", "-q", "origin", "feature")
+            git(work, "update-ref", "refs/pull/43/head", head_sha)
+            git(work, "push", "-q", "origin", "refs/pull/43/head:refs/pull/43/head")
+            # Now merge review config + size script onto main AFTER the PR branched.
+            git(work, "checkout", "-q", "main")
             (work / ".opencode" / "review").mkdir(parents=True)
             (work / ".opencode" / "review" / "config.json").write_text(json.dumps({
                 "size_policy": {"type": "repo_script", "path": "scripts/check_pr_size.sh"},
@@ -149,24 +169,10 @@ class PrContextIntegrationTests(unittest.TestCase):
                 "echo \"check_pr_size: total changed code LOC = $total (limit 500)\"\n"
                 "[ \"$total\" -le 500 ]\n"
             )
-            (work / "app.py").write_text("a = 1\nb = 2\nc = 3\n")
             git(work, "add", ".")
-            git(work, "commit", "-qm", "base")
-            git(work, "remote", "add", "origin", str(origin))
+            git(work, "commit", "-qm", "add review size policy")
+            base_sha = git(work, "rev-parse", "HEAD").stdout.strip()
             git(work, "push", "-q", "origin", "main")
-            git(origin, "symbolic-ref", "HEAD", "refs/heads/main")
-            git(work, "checkout", "-qb", "feature")
-            (work / "app.py").write_text("a = 1\nb = 20\nc = 3\nd = 4\n")
-            (work / "docs").mkdir()
-            (work / "docs" / "notes.md").write_text("\n".join(f"doc line {i}" for i in range(40)) + "\n")
-            (work / "data.csv").write_text("\n".join(f"row,{i}" for i in range(40)) + "\n")
-            git(work, "add", ".")
-            git(work, "commit", "-qm", "change")
-            head_sha = git(work, "rev-parse", "HEAD").stdout.strip()
-            base_sha = git(work, "rev-parse", "main").stdout.strip()
-            git(work, "push", "-q", "origin", "feature")
-            git(work, "update-ref", "refs/pull/43/head", head_sha)
-            git(work, "push", "-q", "origin", "refs/pull/43/head:refs/pull/43/head")
             ws = tmp / "workspace"
             subprocess.run(["git", "clone", "-q", str(origin), str(ws)], check=True)
             git(ws, "config", "user.email", "t@t")

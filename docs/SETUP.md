@@ -84,7 +84,7 @@ Create these files on the **base branch** (they are loaded from the merge base, 
     }
   }
   ```
-  The script is loaded from the merge-base commit (never the PR head) and run as `bash <script> <merge_base> <head_sha>`; the kit parses its `total changed code LOC = N` output (override with an optional `pattern` regex) and uses that total as the authoritative counted lines. If the script fails or produces no match, the kit falls back to the generic numstat count and records the fallback in `meta.json.size_policy`.
+  The script and config are loaded from the trusted base-branch tip (never the PR head) and run as `bash <script> <merge_base> <head_sha>`; the kit parses its `total changed code LOC = N` output (override with an optional `pattern` regex) and uses that total as the authoritative counted lines. If the script fails or produces no match, the kit falls back to the generic numstat count and records the fallback in `meta.json.size_policy`.
 
 To disable review for a PR, add the label `skip-ai-review` or `no-ai-review` (configurable in `config/review.defaults.json`). Drafts are skipped.
 

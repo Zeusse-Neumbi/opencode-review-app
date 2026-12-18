@@ -18,7 +18,7 @@ To skip the review, an attacker would have to prevent the unprivileged workflow 
 - The PR head is fetched into a **read-only git worktree** used as data only. The trusted workflow does **not** run project scripts, builds, tests, linters, hooks, or package installs from the PR.
 - code-review-graph parses the PR tree with tree-sitter in a pinned, isolated venv. It does not execute project code. Graph output is summarized; graph DB lives outside the PR tree (`CRG_DATA_DIR`).
 - OpenCode is launched with its working directory set to an empty `$RUNNER_TEMP/control` directory, `XDG_CONFIG_HOME` pointing to a generated config directory, and `OPENCODE_DISABLE_PROJECT_CONFIG=1`. It therefore never loads PR-controlled `.opencode/` config, agents, commands, plugins, or `AGENTS.md`.
-- Review instructions and repo config are loaded with `git show <merge_base>:...` from the trusted base commit, never from the PR head.
+- Review instructions, repo config, and any `size_policy` script are loaded with `git show <base_tip>:...` from the trusted base-branch tip, never from the PR head, so config merged after an old PR branched still applies.
 - The provider key is present only in the OpenCode server process environment. Reviewer, risk, and verifier agents have **no shell tool**, **no edit tool**, no web tools, and cannot launch arbitrary subagents:
 
   | Tool / permission | Reviewer / risk / verifier | Lead |

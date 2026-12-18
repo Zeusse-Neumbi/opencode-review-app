@@ -279,12 +279,13 @@ def load_defaults() -> Dict[str, Any]:
 
 
 def run_repo_size_policy(repo_dir: Path, merge_base: str, head_sha: str,
-                         size_cfg: Dict[str, Any]) -> Dict[str, Any]:
+                         size_cfg: Dict[str, Any], config_commit: Optional[str] = None) -> Dict[str, Any]:
     """Run a trusted base-branch script that computes the repository's size policy.
 
-    The script content is loaded from the merge-base commit (never the PR head)
-    and executed with the merge-base and head commits as positional arguments,
-    matching scripts such as mmo-server-challenge's check_pr_size.sh <BASE> <HEAD>.
+    The script content is loaded from the trusted base-branch tip (config_commit,
+    never the PR head) so config merged to the base after an old PR branched still
+    applies. It is executed with the merge-base and head commits as positional
+    arguments, matching scripts such as mmo-server-challenge's check_pr_size.sh <BASE> <HEAD>.
     """
     rel_path = size_cfg.get("path")
     if size_cfg.get("type") != "repo_script" or not isinstance(rel_path, str):
@@ -293,7 +294,8 @@ def run_repo_size_policy(repo_dir: Path, merge_base: str, head_sha: str,
         return {"ok": False, "error": f"invalid size_policy path: {rel_path!r}"}
     if not rel_path.endswith(".sh"):
         return {"ok": False, "error": "only .sh repo_script size policies are supported"}
-    script = git(["show", f"{merge_base}:{rel_path}"], cwd=repo_dir, check=False, text=False)
+    source_commit = config_commit or merge_base
+    script = git(["show", f"{source_commit}:{rel_path}"], cwd=repo_dir, check=False, text=False)
     if script.returncode != 0 or not script.stdout:
         return {"ok": False, "error": f"size_policy script not found in base commit: {rel_path}"}
     if len(script.stdout) > 500_000:
@@ -465,10 +467,12 @@ def build_context(args: argparse.Namespace) -> int:
 
     # --- diff + authoritative size computation ---------------------------
     exclude_globs = list((defaults.get("size") or {}).get("exclude_globs") or [])
-    # Optional repo config and instructions come from the trusted base commit only.
+    # Optional repo config and instructions come from the trusted base-branch tip
+    # (base_commit), not the PR head and not a stale PR merge-base. This ensures
+    # config merged to the base after an old PR branched still applies.
     repo_cfg: Dict[str, Any] = {}
     try:
-        raw_cfg = git(["show", f"{merge_base}:.opencode/review/config.json"], cwd=repo_dir, check=False)
+        raw_cfg = git(["show", f"{base_commit}:.opencode/review/config.json"], cwd=repo_dir, check=False)
         if raw_cfg.returncode == 0 and raw_cfg.stdout.strip():
             parsed = json.loads(raw_cfg.stdout)
             if isinstance(parsed, dict):
@@ -528,7 +532,7 @@ def build_context(args: argparse.Namespace) -> int:
     size_policy_info: Optional[Dict[str, Any]] = None
     size_cfg = repo_cfg.get("size_policy") if isinstance(repo_cfg.get("size_policy"), dict) else None
     if size_cfg:
-        policy_result = run_repo_size_policy(repo_dir, merge_base, head_sha, size_cfg)
+        policy_result = run_repo_size_policy(repo_dir, merge_base, head_sha, size_cfg, config_commit=base_commit)
         size_policy_info = {
             "type": "repo_script",
             "path": size_cfg.get("path"),
@@ -593,7 +597,7 @@ def build_context(args: argparse.Namespace) -> int:
     for rel in instruction_files[:5]:
         if not isinstance(rel, str) or rel.startswith("/") or ".." in Path(rel).parts:
             continue
-        p = git(["show", f"{merge_base}:{rel}"], cwd=repo_dir, check=False)
+        p = git(["show", f"{base_commit}:{rel}"], cwd=repo_dir, check=False)
         if p.returncode == 0 and p.stdout.strip():
             instr_parts.append(f"## From `{rel}` (base branch)\n\n{p.stdout[:15000]}")
     if repo_cfg.get("merge_risk_instructions"):
@@ -670,6 +674,7 @@ def build_context(args: argparse.Namespace) -> int:
         "head_ref": head_ref,
         "head_repo": head_repo,
         "merge_base": merge_base,
+        "config_commit": base_commit,
         "is_fork": bool(pr.get("head", {}).get("repo", {}).get("fork") or head_repo.lower() != repo.lower()),
         "created_at": dt.datetime.now(dt.timezone.utc).isoformat(),
         "round": round_no,
