@@ -133,7 +133,7 @@ jobs:
           OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
         run: |
           set -euo pipefail
-          python3 .review-kit/scripts/validate_models.py --config-dir "$RUNNER_TEMP/opencode-xdg"
+          python3 .review-kit/scripts/validate_models.py --config-dir "$RUNNER_TEMP/opencode-xdg" --policy "$RUNNER_TEMP/review-context/policy.json"
 
       - name: Run multi-model review
         if: steps.ctx.outputs.skip != 'true'
@@ -162,8 +162,7 @@ jobs:
           python3 .review-kit/scripts/validate_report.py \
             --report "$RUNNER_TEMP/review-output.txt" \
             --meta "$RUNNER_TEMP/review-context/meta.json" \
-            --out "$RUNNER_TEMP/final-report.json" \
-            --max-lines 500
+            --out "$RUNNER_TEMP/final-report.json"
 
       - name: Post review to PR
         if: steps.ctx.outputs.skip != 'true'

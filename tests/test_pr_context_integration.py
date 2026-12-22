@@ -37,6 +37,56 @@ class FakeGH:
         raise AssertionError(f"unexpected {method} {path}")
 
 
+def make_pr_repo(tmp, config):
+    """Create an origin + clone with main and a feature PR ref; return (ws, head, base)."""
+    origin = tmp / "origin.git"
+    subprocess.run(["git", "init", "--bare", "-q", str(origin)], check=True)
+    work = tmp / "work"
+    work.mkdir()
+    git(work, "init", "-q", "-b", "main")
+    (work / "app.py").write_text("a = 1\n")
+    if config is not None:
+        (work / ".opencode" / "review").mkdir(parents=True)
+        (work / ".opencode" / "review" / "config.json").write_text(config)
+    git(work, "add", ".")
+    git(work, "commit", "-qm", "base")
+    git(work, "remote", "add", "origin", str(origin))
+    git(work, "push", "-q", "origin", "main")
+    git(origin, "symbolic-ref", "HEAD", "refs/heads/main")
+    base_sha = git(work, "rev-parse", "main").stdout.strip()
+    git(work, "checkout", "-qb", "feature")
+    (work / "app.py").write_text("a = 2\n")
+    git(work, "add", ".")
+    git(work, "commit", "-qm", "feature")
+    head_sha = git(work, "rev-parse", "HEAD").stdout.strip()
+    git(work, "push", "-q", "origin", "feature")
+    git(work, "update-ref", "refs/pull/44/head", head_sha)
+    git(work, "push", "-q", "origin", "refs/pull/44/head:refs/pull/44/head")
+    ws = tmp / "workspace"
+    subprocess.run(["git", "clone", "-q", str(origin), str(ws)], check=True)
+    git(ws, "config", "user.email", "t@t")
+    git(ws, "config", "user.name", "t")
+    return ws, head_sha, base_sha
+
+
+def pr_payload(head_sha, base_sha, labels=None):
+    return {
+        "number": 44, "state": "open", "draft": False, "title": "Policy test",
+        "body": "", "html_url": "", "user": {"login": "dev"},
+        "labels": [{"name": name} for name in (labels or [])],
+        "head": {"sha": head_sha, "ref": "feature", "repo": {"full_name": "o/r", "fork": False}},
+        "base": {"sha": base_sha, "ref": "main", "repo": {"full_name": "o/r"}},
+    }
+
+
+def context_args(tmp):
+    return Namespace(
+        repo="o/r", run_id="", pr_number=44, head_sha="", repo_dir=str(tmp / "workspace"),
+        worktree=str(tmp / "pr-tree"), output=str(tmp / "context"),
+        crg_bin="", crg_data_dir="", no_graph=True, github_output="",
+    )
+
+
 class PrContextIntegrationTests(unittest.TestCase):
     @unittest.skipUnless(CRG_BIN.exists(), "code-review-graph test venv not available")
     def test_build_context_end_to_end(self):
@@ -202,6 +252,88 @@ class PrContextIntegrationTests(unittest.TestCase):
             self.assertTrue(meta["size_policy"]["ok"])
             self.assertEqual(meta["size_policy"]["counted"], 3)
             self.assertEqual(meta["size_policy"]["path"], "scripts/check_pr_size.sh")
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_repo_config_skip_label_addition(self):
+        tmp = Path(tempfile.mkdtemp(prefix="ctx-label-add-"))
+        try:
+            _ws, head_sha, base_sha = make_pr_repo(tmp, json.dumps({"labels": {"skip": ["custom-skip"]}}))
+            fake = FakeGH(pr_payload(head_sha, base_sha, labels=["custom-skip"]))
+            with mock.patch.object(pc, "GitHub", lambda: fake):
+                rc = pc.build_context(context_args(tmp))
+            self.assertEqual(rc, 0)
+            meta = json.loads((tmp / "context" / "meta.json").read_text())
+            self.assertTrue(meta["skip"])
+            self.assertIn("custom-skip", meta["skip_reason"])
+            self.assertEqual(set(meta), {
+                "pr_number", "title", "url", "author", "head_sha", "base_sha",
+                "base_ref", "head_ref", "head_repo", "skip", "skip_reason",
+            })
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_repo_config_can_remove_default_skip_labels(self):
+        tmp = Path(tempfile.mkdtemp(prefix="ctx-label-remove-"))
+        try:
+            ws, head_sha, base_sha = make_pr_repo(tmp, json.dumps({"labels": {"skip": []}}))
+            fake = FakeGH(pr_payload(head_sha, base_sha, labels=["skip-ai-review"]))
+            with mock.patch.object(pc, "GitHub", lambda: fake), \
+                 mock.patch.object(pc, "build_existing_review_payload", lambda *a, **k: {
+                     "round": 1, "is_new_head": True, "existing_findings": []}):
+                rc = pc.build_context(context_args(tmp))
+            self.assertEqual(rc, 0)
+            meta = json.loads((tmp / "context" / "meta.json").read_text())
+            self.assertFalse(meta["skip"])
+            policy = json.loads((tmp / "context" / "policy.json").read_text())
+            self.assertEqual(policy["labels"]["skip"], [])
+            # The content ID comes from the -U0 diff, not the context pack diff.
+            u0 = git(ws, "diff", "--no-ext-diff", "--no-color", "--unified=0", base_sha, head_sha).stdout
+            self.assertEqual(meta["review_content_id"], pc.review_content_id_from_diff(u0))
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_malformed_repo_config_fails_closed(self):
+        for bad in ("{not json", json.dumps(["not", "an", "object"])):
+            with self.subTest(config=bad):
+                tmp = Path(tempfile.mkdtemp(prefix="ctx-bad-config-"))
+                try:
+                    _ws, head_sha, base_sha = make_pr_repo(tmp, bad)
+                    fake = FakeGH(pr_payload(head_sha, base_sha))
+                    with mock.patch.object(pc, "GitHub", lambda: fake):
+                        with self.assertRaises(pc.rp.PolicyError):
+                            pc.build_context(context_args(tmp))
+                finally:
+                    shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_graph_disabled_policy_does_not_run_crg(self):
+        tmp = Path(tempfile.mkdtemp(prefix="ctx-graph-off-"))
+        try:
+            ws, head_sha, base_sha = make_pr_repo(tmp, json.dumps({"graph": {"enabled": False}}))
+            fake = FakeGH(pr_payload(head_sha, base_sha))
+            crg_bin = str(CRG_BIN) if CRG_BIN.exists() else str(Path(sys.executable))
+            self.assertTrue(Path(crg_bin).exists())
+            args = context_args(tmp)
+            args.crg_bin = crg_bin
+            args.no_graph = False
+            crg_calls = []
+            real_run = pc.run
+
+            def spy(cmd, *a, **k):
+                if cmd and cmd[0] == crg_bin:
+                    crg_calls.append(list(cmd))
+                return real_run(cmd, *a, **k)
+
+            with mock.patch.object(pc, "GitHub", lambda: fake), \
+                 mock.patch.object(pc, "run", spy), \
+                 mock.patch.object(pc, "build_existing_review_payload", lambda *a, **k: {
+                     "round": 1, "is_new_head": True, "existing_findings": []}):
+                rc = pc.build_context(args)
+            self.assertEqual(rc, 0)
+            self.assertEqual(crg_calls, [])
+            meta = json.loads((tmp / "context" / "meta.json").read_text())
+            self.assertEqual(meta["graph_status"], "disabled")
+            self.assertIn("disabled or unavailable", (tmp / "context" / "crg-summary.md").read_text())
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 

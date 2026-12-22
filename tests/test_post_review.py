@@ -191,6 +191,13 @@ def mod_meta(head_sha, round_no=1):
     }
 
 
+class FakeGitHubInlineRejected(FakeGitHub):
+    def request(self, method, path, data=None, params=None):
+        if method == "POST" and path.endswith("/pulls/42/reviews") and data.get("comments"):
+            raise GitHubError(422, "Validation Failed: line must be part of the diff", None, path)
+        return super().request(method, path, data=data, params=params)
+
+
 class PostReviewTests(unittest.TestCase):
     def test_patch_line_mapping(self):
         patches = {"src/cache.py": "@@ -8,5 +8,7 @@\n context8\n context9\n-old10\n+new10\n context11\n+new12\n context13\n"}
@@ -321,6 +328,86 @@ class PostReviewTests(unittest.TestCase):
         self.assertEqual(len(gh.review_comments_data), 2)  # of 3 findings, one cannot anchor
         summary = gh.issue_comments[0]["body"]
         self.assertIn("Findings (3)", summary)
+
+    def test_inline_failure_is_reflected_in_summary(self):
+        gh = FakeGitHubInlineRejected()
+        rep = make_report("a" * 40)
+        out_dir = Path(tempfile.mkdtemp(prefix="post-inline-"))
+        summary_path = out_dir / "summary.md"
+        pr_mod.post_review(gh, REPO, 42, "a" * 40, rep, mod_meta("a" * 40, 1),
+                           summary_out=str(summary_path))
+        self.assertEqual(len(gh.reviews), 1)
+        summary_text = summary_path.read_text()
+        posted_summary = gh.issue_comments[0]["body"]
+        for text in (summary_text, posted_summary):
+            # The 422 fallback means no inline comment exists: never claim otherwise.
+            self.assertNotIn("inline comment posted", text)
+            self.assertIn("Inline comments could not be posted", text)
+            self.assertIn("in summary (inline failed)", text)
+
+    def test_render_summary_uses_policy_blocking_severities(self):
+        policy = rp_build({"review": {"blocking_severities": ["critical"]}})
+        rep = make_report("a" * 40, severity="major")
+        rep["verdict"] = {"status": "pass", "blocking_count": 0, "blocking_reason": "No blocking findings"}
+        summary = pr_mod.render_summary(
+            rep, mod_meta("a" * 40), pr_mod.normalize_state({}), 1, 3, False, [], policy=policy,
+        )
+        self.assertIn("Passed (round 1/3)", summary)
+        self.assertNotIn("Blocking findings (fix before merge):", summary)
+        self.assertIn("Major", summary)
+
+    def test_force_push_back_to_old_content_does_not_refresh_rejection(self):
+        gh = FakeGitHub(head_sha="a" * 40)
+        policy = rp_load_default()
+        heads = ["a" * 40, "c" * 40, "d" * 40]
+        content_ids = ["cid1", "cid2", "cid3"]
+        for round_no, (head, cid) in enumerate(zip(heads, content_ids), 1):
+            gh.pr["head"]["sha"] = head
+            meta = dict(mod_meta(head, round_no), review_content_id=cid)
+            pr_mod.post_review(gh, REPO, 42, head, make_report(head), meta, policy=policy)
+        self.assertIn("opencode-review/rejected", gh.labels)
+        # Force-push back to the first head/content: the round must not reset.
+        gh.pr["head"]["sha"] = heads[0]
+        meta = dict(mod_meta(heads[0], 1), review_content_id=content_ids[0])
+        pr_mod.post_review(gh, REPO, 42, heads[0], make_report(heads[0]), meta, policy=policy)
+        self.assertEqual(gh.reviews[-1]["state"], "request_changes")
+        self.assertIn("Rejected after 3 review rounds", gh.reviews[-1]["body"])
+        self.assertIn("Rejected after 3 review rounds", gh.issue_comments[0]["body"])
+        self.assertIn("opencode-review/rejected", gh.labels)
+
+    def test_base_only_rebase_does_not_burn_round(self):
+        gh = FakeGitHub(head_sha="a" * 40)
+        policy = rp_load_default()
+        rep = make_report("a" * 40)
+        meta1 = dict(mod_meta("a" * 40, 1), review_content_id="cid1")
+        pr_mod.post_review(gh, REPO, 42, "a" * 40, rep, meta1, policy=policy)
+        self.assertIn("round 1/3", gh.reviews[-1]["body"])
+        # New head SHA from a base-only rebase/restack, identical patch content.
+        new_head = "c" * 40
+        gh.pr["head"]["sha"] = new_head
+        rep2 = make_report(new_head)
+        meta2 = dict(mod_meta(new_head, 1), review_content_id="cid1")
+        pr_mod.post_review(gh, REPO, 42, new_head, rep2, meta2, policy=policy)
+        self.assertIn("round 1/3", gh.reviews[-1]["body"])
+        self.assertNotIn("round 2/3", gh.reviews[-1]["body"])
+        summary = gh.issue_comments[0]["body"]
+        self.assertIn("round 1/3", summary)
+        # A genuine new content revision increments the round.
+        new_head2 = "d" * 40
+        gh.pr["head"]["sha"] = new_head2
+        meta3 = dict(mod_meta(new_head2, 2), review_content_id="cid2")
+        pr_mod.post_review(gh, REPO, 42, new_head2, make_report(new_head2), meta3, policy=policy)
+        self.assertIn("round 2/3", gh.reviews[-1]["body"])
+
+
+def rp_load_default():
+    import review_policy as rp
+    return rp.validate_policy(rp.load_default_policy())
+
+
+def rp_build(overrides):
+    import review_policy as rp
+    return rp.build_policy(rp.load_default_policy(), overrides)
 
 
 if __name__ == "__main__":

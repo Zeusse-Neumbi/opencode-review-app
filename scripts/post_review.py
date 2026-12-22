@@ -32,10 +32,43 @@ from state import (
     trusted_bot_user,
     collect_existing_findings,
 )
+import review_policy as rp
 
 SEVERITY_ORDER = {"critical": 0, "major": 1, "minor": 2}
 SEVERITY_BADGE = {"critical": "🔴 Critical", "major": "🟠 Major", "minor": "🟡 Minor"}
 SEVERITY_PLAIN = {"critical": "Critical", "major": "Major", "minor": "Minor"}
+DEFAULT_BLOCKING = ("critical", "major")
+_DEFAULT_REVIEW_POLICY = rp.validate_policy(rp.load_default_policy())
+
+
+def severity_rank(policy: Optional[Dict[str, Any]] = None) -> Dict[str, int]:
+    allowed = ((policy or _DEFAULT_REVIEW_POLICY).get("review") or {}).get("allowed_severities") or []
+    rank = {str(s): i for i, s in enumerate(allowed)}
+    for sev, fallback in SEVERITY_ORDER.items():
+        rank.setdefault(sev, len(rank) + fallback)
+    return rank
+
+
+def blocking_severities(policy: Optional[Dict[str, Any]] = None) -> Set[str]:
+    configured = ((policy or _DEFAULT_REVIEW_POLICY).get("review") or {}).get("blocking_severities")
+    return set(configured) if isinstance(configured, list) else set(DEFAULT_BLOCKING)
+
+
+def _severity_label_map(policy: Optional[Dict[str, Any]], key: str) -> Dict[str, str]:
+    configured = ((policy or {}).get("review") or {}).get(key)
+    return configured if isinstance(configured, dict) else {}
+
+
+def severity_badge(severity: Any, policy: Optional[Dict[str, Any]] = None) -> str:
+    sev = str(severity or "")
+    configured = _severity_label_map(policy, "severity_badges")
+    return str(configured.get(sev) or SEVERITY_BADGE.get(sev) or f"• {sev.title() or 'Finding'}")
+
+
+def severity_plain(severity: Any, policy: Optional[Dict[str, Any]] = None) -> str:
+    sev = str(severity or "")
+    configured = _severity_label_map(policy, "severity_labels")
+    return str(configured.get(sev) or SEVERITY_PLAIN.get(sev) or sev.title())
 
 
 def esc(text: Any) -> str:
@@ -66,14 +99,16 @@ def loc_str(f: Dict[str, Any]) -> str:
     return "PR-level"
 
 
-def sort_findings(findings: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+def sort_findings(findings: List[Dict[str, Any]],
+                  policy: Optional[Dict[str, Any]] = None) -> List[Dict[str, Any]]:
+    policy = policy or _DEFAULT_REVIEW_POLICY
+    sev_order = severity_rank(policy)
     cat_order = {
-        "Security & Privacy": 0, "Stability & Availability": 1, "Data Integrity & Integration": 2,
-        "Functional Correctness": 3, "Performance & Scalability": 4, "Maintainability": 5,
-        "Simplicity & Scope": 6,
+        str(cat): i for i, cat in
+        enumerate(((policy.get("review") or {}).get("category_order") or []))
     }
-    return sorted(findings, key=lambda f: (SEVERITY_ORDER.get(f.get("severity"), 9),
-                                           cat_order.get(f.get("category"), 9),
+    return sorted(findings, key=lambda f: (sev_order.get(f.get("severity"), 99),
+                                           cat_order.get(f.get("category"), 99),
                                            f.get("path") or "", f.get("line") or 0,
                                            f.get("title") or ""))
 
@@ -144,8 +179,8 @@ def map_finding_line(finding: Dict[str, Any], patches: Dict[str, Optional[str]])
     return None, None, None
 
 
-def render_inline_body(f: Dict[str, Any]) -> str:
-    badge = SEVERITY_BADGE.get(f.get("severity"), "• Finding")
+def render_inline_body(f: Dict[str, Any], policy: Optional[Dict[str, Any]] = None) -> str:
+    badge = severity_badge(f.get("severity"), policy)
     cat = esc(f.get("category") or "Maintainability")
     title = esc(f.get("title") or "Finding")
     parts = [f"**{badge} · {cat}** — {title}", ""]
@@ -170,17 +205,20 @@ def render_inline_body(f: Dict[str, Any]) -> str:
 
 def render_summary(report: Dict[str, Any], meta: Dict[str, Any], state: Dict[str, Any], round_no: int,
                    max_rounds: int, rejected: bool, new_inline: List[Dict[str, Any]],
-                   inline_failed: bool = False) -> str:
+                   inline_failed: bool = False, policy: Optional[Dict[str, Any]] = None) -> str:
+    policy = policy or _DEFAULT_REVIEW_POLICY
     pr = report["pr"]
     summary = report["summary"]
     blast = report["blast_radius"]
     merge = report["merge_risk"]
     design = report["design_answers"]
-    findings = sort_findings(report["findings"])
+    findings = sort_findings(report["findings"], policy)
+    blocking_sev = blocking_severities(policy)
     verdict = report["verdict"]
     blocked = verdict.get("status") == "blocked"
     cl = meta.get("changed_lines") or report.get("policy", {}).get("changed_lines") or {}
-    max_lines = int(report.get("policy", {}).get("max_changed_lines") or meta.get("max_changed_lines") or 500)
+    max_lines = int(report.get("policy", {}).get("max_changed_lines") or meta.get("max_changed_lines")
+                    or rp.max_changed_lines(policy))
 
     if rejected:
         state_line = f"❌ Rejected after {max_rounds} review rounds"
@@ -275,27 +313,29 @@ def render_summary(report: Dict[str, Any], meta: Dict[str, Any], state: Dict[str
         lines += ["No findings at Critical/Major/Minor severity.", ""]
     else:
         lines += ["| # | Severity | Category | Location | Finding | Verification |", "|---|---|---|---|---|---|"]
+        new_inline_fps = {x.get("fingerprint") for x in new_inline}
         for i, f in enumerate(findings, 1):
             ver = f.get("verification") or {}
             verifiers = ", ".join(esc(v) for v in (ver.get("verifiers") or []))
             inline_note = ""
-            if f.get("fingerprint") in {x.get("fingerprint") for x in new_inline}:
-                inline_note = " · inline comment posted"
+            if f.get("fingerprint") in new_inline_fps:
+                # GitHub rejected the inline comments: never claim they were posted.
+                inline_note = " · in summary (inline failed)" if inline_failed else " · inline comment posted"
             elif f.get("path") and f.get("line"):
                 inline_note = " · previously posted or in summary"
             lines.append(
-                f"| {i} | {SEVERITY_BADGE.get(f.get('severity'), '')} | {esc(f.get('category'))} | {loc_str(f)} | "
+                f"| {i} | {severity_badge(f.get('severity'), policy)} | {esc(f.get('category'))} | {loc_str(f)} | "
                 f"{esc(f.get('title'))}{inline_note} | {esc(verifiers) or '—'} |"
             )
         lines.append("")
         if inline_failed:
-            lines.append("> Inline comments could not be anchored by GitHub; all findings are listed above instead.")
+            lines.append("> Inline comments could not be posted (GitHub rejected them); every finding is listed in this summary instead.")
             lines.append("")
-        blocking = [f for f in findings if f.get("severity") in ("critical", "major")]
+        blocking = [f for f in findings if f.get("severity") in blocking_sev]
         if blocking:
             lines.append("**Blocking findings (fix before merge):**")
             for f in blocking:
-                lines.append(f"- **{SEVERITY_PLAIN.get(f.get('severity'), '')}** {loc_str(f)} — {esc(f.get('title'))}")
+                lines.append(f"- **{severity_plain(f.get('severity'), policy)}** {loc_str(f)} — {esc(f.get('title'))}")
             lines.append("")
 
     if blocked and not rejected:
@@ -306,9 +346,9 @@ def render_summary(report: Dict[str, Any], meta: Dict[str, Any], state: Dict[str
         lines += ["### Rejection report", ""]
         lines.append(f"PR #{pr.get('number')} did not meet the bar after {max_rounds} review rounds: "
                      f"{esc(verdict.get('blocking_reason') or 'blocking findings remain')}.")
-        blockers = [f for f in findings if f.get("severity") in ("critical", "major")]
+        blockers = [f for f in findings if f.get("severity") in blocking_sev]
         for f in blockers[:8]:
-            lines.append(f"- **{SEVERITY_PLAIN.get(f.get('severity'), '')}** {loc_str(f)} — {esc(f.get('title'))}: {esc((f.get('why') or '')[:280])}")
+            lines.append(f"- **{severity_plain(f.get('severity'), policy)}** {loc_str(f)} — {esc(f.get('title'))}: {esc((f.get('why') or '')[:280])}")
         if len(blockers) > 8:
             lines.append(f"- _{len(blockers) - 8} more blocking findings in the table above._")
         lines.append("")
@@ -325,11 +365,14 @@ def render_summary(report: Dict[str, Any], meta: Dict[str, Any], state: Dict[str
 
 
 def review_body(report: Dict[str, Any], meta: Dict[str, Any], round_no: int, max_rounds: int,
-                event: str, outcome: str, marker: str) -> str:
+                event: str, outcome: str, marker: str,
+                policy: Optional[Dict[str, Any]] = None) -> str:
+    policy = policy or _DEFAULT_REVIEW_POLICY
     pr = report["pr"]
     verdict = report["verdict"]
-    findings = sort_findings(report["findings"])
-    blockers = [f for f in findings if f.get("severity") in ("critical", "major")]
+    findings = sort_findings(report["findings"], policy)
+    blocking_sev = blocking_severities(policy)
+    blockers = [f for f in findings if f.get("severity") in blocking_sev]
     if event == "REQUEST_CHANGES":
         parts = [f"## ❌ Rejected after {max_rounds} review rounds — PR #{pr.get('number')}", ""]
         parts.append(f"**Why:** {esc(verdict.get('blocking_reason') or 'blocking findings remain')}.")
@@ -337,7 +380,7 @@ def review_body(report: Dict[str, Any], meta: Dict[str, Any], round_no: int, max
             parts.append("")
             parts.append("**Blocking issues:**")
             for f in blockers[:8]:
-                parts.append(f"- **{SEVERITY_PLAIN.get(f.get('severity'), '')}** {loc_str(f)} — {esc(f.get('title'))}: {esc((f.get('why') or '')[:260])}")
+                parts.append(f"- **{severity_plain(f.get('severity'), policy)}** {loc_str(f)} — {esc(f.get('title'))}: {esc((f.get('why') or '')[:260])}")
             if len(blockers) > 8:
                 parts.append(f"- _{len(blockers) - 8} more in the summary comment._")
         prompt = report.get("implementer_prompt") or ""
@@ -400,7 +443,9 @@ def remove_label(gh: GitHub, repo: str, pr: int, label: str) -> None:
 
 
 def post_review(gh: GitHub, repo: str, pr: int, head_sha: str, report: Dict[str, Any], meta: Dict[str, Any],
-                dry_run: bool = False, summary_out: Optional[str] = None) -> int:
+                dry_run: bool = False, summary_out: Optional[str] = None,
+                policy: Optional[Dict[str, Any]] = None) -> int:
+    policy = policy or _DEFAULT_REVIEW_POLICY
     pr_obj = gh.pull(repo, pr)
     current_head = (pr_obj.get("head") or {}).get("sha")
     if pr_obj.get("state") != "open":
@@ -409,15 +454,19 @@ def post_review(gh: GitHub, repo: str, pr: int, head_sha: str, report: Dict[str,
     if current_head != head_sha:
         print(f"SKIP: stale review; PR head is now {str(current_head)[:10]}, reviewed {head_sha[:10]}", file=sys.stderr)
         return 0
-    max_rounds = int(meta.get("max_rounds") or 3)
-    report_missing = [f for f in report["findings"]]  # validated report already normalized
+    max_rounds = rp.max_review_rounds(policy)
     if report.get("pr", {}).get("head_sha") and report["pr"]["head_sha"] != head_sha:
         raise RuntimeError("report head_sha does not match meta head_sha")
 
     comments = gh.repo_issue_comments(repo, pr)
     summary_comment, raw_state = fetch_summary_comment(gh, repo, pr, comments)
     state = normalize_state(raw_state)
-    round_no, is_new_head, reviewed_heads_after = compute_round(state, head_sha)
+    rounds_cfg = (policy.get("review") or {}).get("rounds") or {}
+    round_no, is_new_head, reviewed_heads_after, reviewed_revisions_after = compute_round(
+        state, head_sha, content_id=meta.get("review_content_id"),
+        count_by=str(rounds_cfg.get("count_by") or "content"),
+        base_only_rebase_increments=bool(rounds_cfg.get("base_only_rebase_increments", False)),
+    )
     display_round = min(round_no, max_rounds)
     blocked = report["verdict"].get("status") == "blocked"
     reject = bool(blocked and round_no >= max_rounds)
@@ -429,11 +478,11 @@ def post_review(gh: GitHub, repo: str, pr: int, head_sha: str, report: Dict[str,
     current_fps = {str(f.get("fingerprint")) for f in report["findings"]}
     patches = {f.get("filename"): f.get("patch") for f in gh.pr_files(repo, pr) if isinstance(f, dict)}
 
-    max_inline = 40
+    max_inline = rp.max_inline_comments(policy)
     new_inline: List[Dict[str, Any]] = []
     inline_payload: List[Dict[str, Any]] = []
     skipped_anchor: List[Dict[str, Any]] = []
-    for f in sort_findings(report["findings"]):
+    for f in sort_findings(report["findings"], policy):
         fp = str(f.get("fingerprint") or "")
         if fp in existing_fps:
             continue
@@ -452,7 +501,7 @@ def post_review(gh: GitHub, repo: str, pr: int, head_sha: str, report: Dict[str,
         new_inline.append(f)
         comment: Dict[str, Any] = {
             "path": f["path"], "line": line, "side": side,
-            "body": render_inline_body(f),
+            "body": render_inline_body(f, policy),
         }
         if start:
             comment["start_line"] = start
@@ -462,7 +511,9 @@ def post_review(gh: GitHub, repo: str, pr: int, head_sha: str, report: Dict[str,
     # Next state
     new_state = dict(state)
     new_state["reviewed_heads"] = reviewed_heads_after
+    new_state["reviewed_revisions"] = reviewed_revisions_after
     new_state["last_head"] = head_sha
+    new_state["last_content_id"] = meta.get("review_content_id")
     new_state["last_round"] = round_no
     new_state["last_outcome"] = outcome
     new_state["rejected"] = bool(blocked and (reject or state.get("rejected")))
@@ -472,10 +523,69 @@ def post_review(gh: GitHub, repo: str, pr: int, head_sha: str, report: Dict[str,
     import hashlib
     inline_key = ",".join(sorted(str(f.get("fingerprint") or "") for f in new_inline))
     content_key = hashlib.sha1(inline_key.encode("utf-8")).hexdigest()[:12] if inline_key else "none"
-    summary_md = render_summary(report, meta, new_state, display_round, max_rounds, reject, new_inline)
     marker = review_marker(head_sha, event, display_round, outcome, content=content_key)
-    body = review_body(report, meta, display_round, max_rounds, event, outcome, marker)
+    body = review_body(report, meta, display_round, max_rounds, event, outcome, marker, policy=policy)
 
+    posted_inline = 0
+    inline_failed = False
+    if not dry_run:
+        # Check if an identical review marker already exists (workflow re-run).
+        already_reviewed = False
+        self_login = gh.current_login()
+        for r in gh.repo_reviews(repo, pr):
+            if not trusted_bot_user(r, self_login):
+                continue
+            m = extract_review_marker(r.get("body") or "")
+            if m and m.get("head") == head_sha and m.get("event") == event and int(m.get("round", 0)) == display_round \
+                    and m.get("outcome") == outcome:
+                # If this run has new inline comments, only skip when an identical
+                # inline-content review already exists. If it has none (e.g. workflow
+                # re-run after findings were already posted), any existing review for
+                # this head/round/outcome is sufficient.
+                if not new_inline or m.get("content", "") == content_key:
+                    already_reviewed = True
+                    break
+
+        if not already_reviewed:
+            events_to_try = [event] + (["COMMENT"] if event == "REQUEST_CHANGES" else [])
+            comments_to_try: Optional[List[Dict[str, Any]]] = list(inline_payload) if inline_payload else None
+            posted = False
+            for ev in events_to_try:
+                payload: Dict[str, Any] = {"commit_id": head_sha, "event": ev, "body": body}
+                if ev != event:
+                    payload["body"] = body.replace("## ❌ Rejected", "## ❌ Rejected (comment fallback)")
+                if comments_to_try:
+                    payload["comments"] = comments_to_try
+                try:
+                    gh.request("POST", f"/repos/{repo}/pulls/{pr}/reviews", payload)
+                    posted = True
+                    posted_inline = len(comments_to_try or [])
+                    break
+                except GitHubError as exc:
+                    if comments_to_try and exc.status == 422:
+                        print(f"Warning: inline review rejected ({exc}); retrying without inline comments", file=sys.stderr)
+                        comments_to_try = None
+                        inline_failed = True
+                        try:
+                            body_only = {"commit_id": head_sha, "event": ev, "body": payload["body"]}
+                            gh.request("POST", f"/repos/{repo}/pulls/{pr}/reviews", body_only)
+                            posted = True
+                            posted_inline = 0
+                            break
+                        except GitHubError as exc2:
+                            print(f"Warning: body-only {ev} review failed ({exc2})", file=sys.stderr)
+                            continue
+                    print(f"Warning: {ev} review failed ({exc}); "
+                          f"{'trying COMMENT fallback' if ev == 'REQUEST_CHANGES' else 'no review created'}", file=sys.stderr)
+            if not posted:
+                print("Warning: no PR review could be created; updating summary and check run only", file=sys.stderr)
+        else:
+            print("Identical review already posted for this head/round; updating summary only.")
+
+    # Render after the inline attempt so an inline fallback is reflected in the
+    # summary that is written and posted.
+    summary_md = render_summary(report, meta, new_state, display_round, max_rounds, reject, new_inline,
+                                inline_failed=inline_failed, policy=policy)
     if summary_out:
         Path(summary_out).write_text(summary_md, encoding="utf-8")
 
@@ -489,61 +599,6 @@ def post_review(gh: GitHub, repo: str, pr: int, head_sha: str, report: Dict[str,
         if skipped_anchor:
             print("Un-anchorable findings:", [f.get("fingerprint") for f in skipped_anchor])
         return 0
-
-    # Check if an identical review marker already exists (workflow re-run).
-    already_reviewed = False
-    self_login = gh.current_login()
-    for r in gh.repo_reviews(repo, pr):
-        if not trusted_bot_user(r, self_login):
-            continue
-        m = extract_review_marker(r.get("body") or "")
-        if m and m.get("head") == head_sha and m.get("event") == event and int(m.get("round", 0)) == display_round \
-                and m.get("outcome") == outcome:
-            # If this run has new inline comments, only skip when an identical
-            # inline-content review already exists. If it has none (e.g. workflow
-            # re-run after findings were already posted), any existing review for
-            # this head/round/outcome is sufficient.
-            if not new_inline or m.get("content", "") == content_key:
-                already_reviewed = True
-                break
-
-    posted_inline = 0
-    inline_failed = False
-    if not already_reviewed:
-        events_to_try = [event] + (["COMMENT"] if event == "REQUEST_CHANGES" else [])
-        comments_to_try: Optional[List[Dict[str, Any]]] = list(inline_payload) if inline_payload else None
-        posted = False
-        for ev in events_to_try:
-            payload: Dict[str, Any] = {"commit_id": head_sha, "event": ev, "body": body}
-            if ev != event:
-                payload["body"] = body.replace("## ❌ Rejected", "## ❌ Rejected (comment fallback)")
-            if comments_to_try:
-                payload["comments"] = comments_to_try
-            try:
-                gh.request("POST", f"/repos/{repo}/pulls/{pr}/reviews", payload)
-                posted = True
-                posted_inline = len(comments_to_try or [])
-                break
-            except GitHubError as exc:
-                if comments_to_try and exc.status == 422:
-                    print(f"Warning: inline review rejected ({exc}); retrying without inline comments", file=sys.stderr)
-                    comments_to_try = None
-                    inline_failed = True
-                    try:
-                        body_only = {"commit_id": head_sha, "event": ev, "body": payload["body"]}
-                        gh.request("POST", f"/repos/{repo}/pulls/{pr}/reviews", body_only)
-                        posted = True
-                        posted_inline = 0
-                        break
-                    except GitHubError as exc2:
-                        print(f"Warning: body-only {ev} review failed ({exc2})", file=sys.stderr)
-                        continue
-                print(f"Warning: {ev} review failed ({exc}); "
-                      f"{'trying COMMENT fallback' if ev == 'REQUEST_CHANGES' else 'no review created'}", file=sys.stderr)
-        if not posted:
-            print("Warning: no PR review could be created; updating summary and check run only", file=sys.stderr)
-    else:
-        print("Identical review already posted for this head/round; updating summary only.")
 
     # Sticky summary comment: update in place or create.
     if summary_comment and summary_comment.get("id"):
@@ -573,7 +628,7 @@ def post_review(gh: GitHub, repo: str, pr: int, head_sha: str, report: Dict[str,
                     resolved += 1
 
     # Labels & check run
-    rejected_label = "opencode-review/rejected"
+    rejected_label = rp.rejected_label(policy)
     if reject:
         add_label(gh, repo, pr, rejected_label)
         create_check_run(gh, repo, head_sha, "failure", f"Rejected after {max_rounds} review rounds",
@@ -610,7 +665,11 @@ def main(argv: Optional[List[str]] = None) -> int:
         return 2
     try:
         gh = GitHub()
-        return post_review(gh, repo, pr, head_sha, report, meta, dry_run=args.dry_run, summary_out=args.summary_out or None)
+        policy = rp.policy_for_meta(Path(args.meta))
+        return post_review(
+            gh, repo, pr, head_sha, report, meta, dry_run=args.dry_run,
+            summary_out=args.summary_out or None, policy=policy,
+        )
     except Exception as exc:  # noqa: BLE001
         print(f"post_review failed: {exc}", file=sys.stderr)
         return 2

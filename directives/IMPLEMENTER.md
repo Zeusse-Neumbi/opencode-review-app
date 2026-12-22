@@ -14,7 +14,7 @@ These rules apply to every code change and pull request produced by an implement
 ## Pull request shape (hard rules)
 
 1. **Single purpose.** One PR = one self-contained change with its related tests. Do not mix refactoring with feature work, or multiple unrelated fixes. Split unrelated changes into separate PRs.
-2. **Never exceed 500 changed lines** (additions + deletions, excluding lockfiles/generated/vendored files). Aim for ~100–300 lines where practical. If the change exceeds 500 lines, split it before opening/updating the PR:
+2. **Never exceed the configured changed-line cap (500 lines by default; policy-configurable via `limits.max_changed_lines`)** (additions + deletions, excluding lockfiles/generated/vendored files). Aim for ~100–300 lines where practical. If the change exceeds the cap, split it before opening/updating the PR:
    - **Stack**: small change first, next based on it for sequential dependencies.
    - **Vertical**: small end-to-end slices.
    - **Horizontal**: shared types/helpers first, then consumers.
@@ -54,14 +54,15 @@ Before opening or updating a PR, answer these in the PR description:
 ## Review loop and CI
 
 - Tests, linters, typechecks, and builds are owned by CI. Keep CI green; do not ask the AI reviewer to run them.
-- The AI reviewer gives feedback in rounds. **Maximum three review rounds per PR.**
-  - Rounds 1–2: address blocking findings (Critical/Major) with focused commits; keep the PR within its scope and line limit.
-  - After round 3, if the PR still fails, it is **rejected** with a short rejection report and a curated prompt. Do not keep nudging the same oversized/over-complex PR: follow the curated prompt, split the PR, or open a new focused PR.
+- The AI reviewer gives feedback in rounds. **Maximum three review rounds per PR by default** (`limits.max_review_rounds`, policy-configurable). Rounds count substantive content revisions: same-head reruns and base-only rebases/restacks with identical content do not consume a new round, and revisiting earlier content after a force-push does not reset the round counter.
+  - Rounds 1–2: address blocking findings (Critical/Major by default) with focused commits; keep the PR within its scope and line limit.
+  - At the configured maximum (default round 3), if the PR still fails, it is **rejected** with a short rejection report and a curated prompt. Do not keep nudging the same oversized/over-complex PR: follow the curated prompt, split the PR, or open a new focused PR.
+- Minor findings are advisory and policy-capped (default 5 per PR; local `quick` profile 3; 0 when Minor findings are disabled) and limited to material, actionable introduced issues with concrete maintenance value. Do not churn on pure style/readability/naming preferences, speculative notes, or optional hardening; they are not reported or blocking.
 - When you receive review comments, verify each claim against the code before acting; fix real issues, and when a finding is intentional, explain why in the PR with evidence. Do not silently dismiss blockers.
 - Never game review metrics: no suppressing findings, weakening tests, or hiding file changes from the diff.
 
 ## Definition of done
 
-- PR is single-purpose, within the 500-line limit, minimal in blast radius, minimal in merge risk, secure by default, and follows the golden rule.
+- PR is single-purpose, within the configured changed-line limit (500 by default), minimal in blast radius, minimal in merge risk, secure by default, and follows the golden rule.
 - All blocking review findings are resolved; CI is green; tests cover the change.
 - PR description answers the design questions and explains verification.

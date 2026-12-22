@@ -1,5 +1,5 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "limits": {
     "max_changed_lines": 500,
     "max_inline_comments": 40,
@@ -7,23 +7,50 @@
     "max_review_rounds": 3,
     "model_output_tokens": 32000
   },
-  "model_catalog": {},
+  "require_thinking_variant": true,
+  "allowed_model_bases": [
+    "opencode-go/subq-savant-1.4-free",
+    "opencode-go/deepseek-v4.1-flash",
+    "opencode-go/muse-ember-1.1"
+  ],
+  "model_families": {
+    "opencode-go/subq-savant-1.4-free": "subq",
+    "opencode-go/deepseek-v4.1-flash": "deepseek",
+    "opencode-go/muse-ember-1.1": "muse"
+  },
   "models": {
-    "orchestrator": "opencode-go/subq-savant-1.4-free#high",
-    "lead_reviewer": "opencode-go/deepseek-v4.1-flash#high",
-    "reviewer": "opencode-go/muse-ember-1.1#high",
-    "risk_reviewer": "opencode-go/muse-ember-1.1#high",
-    "verifier": "opencode-go/deepseek-v4.1-flash#high",
-    "verifier_critical": "opencode-go/subq-savant-1.4-free#high"
+    "orchestrator": "opencode-go/deepseek-v4.1-flash#high",
+    "lead_reviewer": "opencode-go/muse-ember-1.1#high",
+    "reviewer": "opencode-go/subq-savant-1.4-free#high",
+    "risk_reviewer": "opencode-go/subq-savant-1.4-free#high",
+    "verifier": "opencode-go/muse-ember-1.1#high",
+    "verifier_critical": "opencode-go/deepseek-v4.1-flash#high"
   },
   "families": {
-    "orchestrator": "subq",
-    "lead_reviewer": "deepseek",
-    "reviewer": "muse",
-    "risk_reviewer": "muse",
-    "verifier": "deepseek",
-    "verifier_critical": "subq"
+    "orchestrator": "deepseek",
+    "lead_reviewer": "muse",
+    "reviewer": "subq",
+    "risk_reviewer": "subq",
+    "verifier": "muse",
+    "verifier_critical": "deepseek"
   },
+  "role_constraints": {
+    "require_same_family": [
+      ["risk_reviewer", "reviewer"]
+    ],
+    "require_different_family": [
+      ["orchestrator", "reviewer"],
+      ["lead_reviewer", "reviewer"],
+      ["verifier", "reviewer"],
+      ["verifier_critical", "reviewer"],
+      ["verifier", "verifier_critical"]
+    ],
+    "require_distinct_families": [
+      ["reviewer", "verifier", "verifier_critical"]
+    ],
+    "critical_verifier_roles": ["verifier", "verifier_critical"]
+  },
+  "model_catalog": {},
   "labels": {
     "skip": ["skip-ai-review", "no-ai-review"],
     "rejected": "opencode-review/rejected"
@@ -82,6 +109,7 @@
   "review": {
     "allowed_severities": ["critical", "major", "minor"],
     "blocking_severities": ["critical", "major"],
+    "ignored_severities": ["trivial", "info", "informational", "nit", "nitpick"],
     "category_order": [
       "Security & Privacy",
       "Stability & Availability",
@@ -90,6 +118,82 @@
       "Performance & Scalability",
       "Maintainability",
       "Simplicity & Scope"
-    ]
+    ],
+    "rounds": {
+      "count_by": "content",
+      "base_only_rebase_increments": false,
+      "delta_after_round": 1
+    },
+    "dedupe": {
+      "fingerprint_fields": ["path", "category", "symbol"]
+    },
+    "verification": {
+      "min_verifiers": {
+        "critical": 2,
+        "major": 1,
+        "minor": 1
+      }
+    }
+  },
+  "rules": {
+    "single_purpose": {
+      "enabled": true,
+      "severity": "major",
+      "category": "Simplicity & Scope",
+      "guidance": "A PR must serve one self-contained purpose; mixed or unrelated changes are a Major Simplicity & Scope blocker and must be split."
+    },
+    "changed_line_limit": {
+      "enabled": true,
+      "severity": "major",
+      "category": "Simplicity & Scope",
+      "guidance": "The PR must stay within the authoritative counted changed-line limit; exceeding it is a deterministic Major blocker and needs a concrete split plan."
+    },
+    "security_by_default": {
+      "enabled": true,
+      "severity": "major",
+      "category": "Security & Privacy",
+      "blocking_statuses": ["no"],
+      "blocking_follow_up": ["required"],
+      "guidance": "Security must be handled by default at the correct boundary. A missing baseline security control blocks; optional hardening is not a blocker."
+    },
+    "merge_risk": {
+      "enabled": true,
+      "severity": "major",
+      "category": "Simplicity & Scope",
+      "blocking_levels": ["high", "critical"],
+      "guidance": "Merge risk rates concrete risk introduced or worsened by this PR. High/Critical risk blocks merge until resolved or replaced with a lower-risk design."
+    },
+    "minor_findings": {
+      "enabled": true,
+      "severity": "minor",
+      "category": "Maintainability",
+      "max_per_pr": 5,
+      "require_material_impact": true,
+      "allowed_confidence": ["high", "medium"],
+      "guidance": "Report only real, actionable, introduced Minor issues with concrete maintenance or future-correctness value. Omit style/readability/naming preferences, optional hardening, and speculative notes."
+    },
+    "docs_accuracy": {
+      "enabled": true,
+      "severity": "minor",
+      "category": "Maintainability",
+      "guidance": "Evidence, counts, commands, rollback notes, and PR descriptions must match the actual code/diff; flag concrete stale or contradictory claims, but do not reward or require cosmetic wording changes."
+    }
+  },
+  "extra_rules": [],
+  "local": {
+    "profile": "quick",
+    "model_role": "reviewer",
+    "context_root": "",
+    "base_ref": "",
+    "allow_repo_scripts": false,
+    "profiles": {
+      "quick": {
+        "rules": {
+          "minor_findings": {
+            "max_per_pr": 3
+          }
+        }
+      }
+    }
   }
 }
