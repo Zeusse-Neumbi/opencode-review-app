@@ -2,11 +2,24 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 
 import pr_context as pc  # noqa: E402
+
+
+def u0_diff(added, start=2, index="1111111..2222222"):
+    """A unified=0 diff shape: hunk header plus changed lines, no context."""
+    return (
+        "diff --git a/app.py b/app.py\n"
+        f"index {index} 100644\n"
+        "--- a/app.py\n"
+        "+++ b/app.py\n"
+        f"@@ -{start - 1},0 +{start} @@\n"
+        f"+{added}\n"
+    )
 
 
 class PrContextHelperTests(unittest.TestCase):
@@ -23,6 +36,10 @@ class PrContextHelperTests(unittest.TestCase):
         self.assertTrue(pc.matches_any("yarn.lock", rx))
         self.assertFalse(pc.matches_any("src/cache.py", rx))
         self.assertFalse(pc.matches_any("docs/node_modules.md", rx))
+        hidden_rx = [pc.glob_to_regex(p) for p in [".github/**", "./src/**"]]
+        self.assertTrue(pc.matches_any(".github/workflows/review.yml", hidden_rx))
+        self.assertFalse(pc.matches_any("github/workflows/review.yml", hidden_rx))
+        self.assertTrue(pc.matches_any("src/a.py", hidden_rx))
 
     def test_parse_numstat_normal_and_rename(self):
         raw = (b"10\t2\tsrc/a.py\0"
@@ -58,6 +75,44 @@ class PrContextHelperTests(unittest.TestCase):
     def test_extract_issue_refs(self):
         body = "Fixes #12, closes #13 and resolves #12. See #99 for context."
         self.assertEqual(pc.extract_issue_refs(body), [12, 13])
+
+    def test_content_id_is_stable_across_rebase_line_shifts(self):
+        a = pc.review_content_id_from_diff(u0_diff("b", start=2))
+        b = pc.review_content_id_from_diff(u0_diff("b", start=11, index="3333333..4444444"))
+        self.assertEqual(a, b)
+        c = pc.review_content_id_from_diff(u0_diff("different", start=2))
+        self.assertNotEqual(a, c)
+
+    def test_content_id_ignores_surrounding_context(self):
+        # With -U0 git emits no context lines, so surrounding code changes do
+        # not alter the patch text or the content ID.
+        u0 = u0_diff("    invalidate(k)", start=7)
+        self.assertEqual(pc.review_content_id_from_diff(u0), pc.review_content_id_from_diff(u0))
+        # The function is also robust when handed a diff with context lines.
+        base = (
+            "diff --git a/app.py b/app.py\nindex 1111111..2222222 100644\n"
+            "--- a/app.py\n+++ b/app.py\n@@ -5,3 +5,4 @@\n def get(k):\n     return CACHE.get(k)\n"
+            "+    invalidate(k)\n context\n"
+        )
+        context_changed = base.replace(" def get(k):", " def fetch(key):").replace(" context", " other context")
+        self.assertEqual(pc.review_content_id_from_diff(base), pc.review_content_id_from_diff(context_changed))
+
+    def test_content_id_changes_for_indentation_only(self):
+        a = pc.review_content_id_from_diff(u0_diff("    invalidate(k)"))
+        b = pc.review_content_id_from_diff(u0_diff("        invalidate(k)"))
+        self.assertNotEqual(a, b)
+
+    def test_content_id_fallback_ignores_context_and_hunk_headers(self):
+        a = (
+            "diff --git a/app.py b/app.py\nindex 1111111..2222222 100644\n"
+            "--- a/app.py\n+++ b/app.py\n@@ -1,3 +1,4 @@\n ctx A\n+b\n ctx B\n"
+        )
+        b = (
+            a.replace("ctx A", "ctx X").replace("ctx B", "ctx Y")
+            .replace("@@ -1,3 +1,4 @@", "@@ -20,3 +20,4 @@")
+        )
+        with mock.patch.object(pc.subprocess, "run", side_effect=OSError("git unavailable")):
+            self.assertEqual(pc.review_content_id_from_diff(a), pc.review_content_id_from_diff(b))
 
     def test_summarize_crg_is_concise_and_relative(self):
         report = {

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import hashlib
 import json
 import os
 import re
@@ -23,9 +24,9 @@ from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from gh_api import GitHub, GitHubError
 from state import build_existing_review_payload
+import review_policy as rp
 
 KIT_ROOT = Path(__file__).resolve().parents[1]
-DEFAULTS_PATH = KIT_ROOT / "config" / "review.defaults.json"
 
 LANG_BY_EXT = {
     ".py": "Python", ".js": "JavaScript", ".jsx": "JavaScript", ".ts": "TypeScript", ".tsx": "TypeScript",
@@ -59,7 +60,9 @@ def git(args: List[str], cwd: Optional[Path] = None, check: bool = True, text: b
 
 
 def glob_to_regex(pattern: str) -> re.Pattern:
-    pat = pattern.replace("\\", "/").lstrip("./")
+    pat = pattern.replace("\\", "/")
+    while pat.startswith("./"):
+        pat = pat[2:]
     i = 0
     out = []
     while i < len(pat):
@@ -275,7 +278,37 @@ def write_text(path: Path, content: str) -> None:
 
 
 def load_defaults() -> Dict[str, Any]:
-    return json.loads(DEFAULTS_PATH.read_text(encoding="utf-8"))
+    return rp.load_default_policy(KIT_ROOT)
+
+
+def review_content_id_from_diff(diff_text: str) -> str:
+    """Stable content revision ID from a unified=0 diff.
+
+    ``git patch-id --verbatim`` ignores hunk line numbers (so base-only line
+    shifts keep the same ID) but keeps whitespace exactly (so indentation changes
+    produce a new ID). Callers pass a -U0 diff; context lines are stripped
+    defensively because they are not the PR's content.
+    """
+    # Keep changed lines only: context lines are not the PR's content and would
+    # make the ID sensitive to surrounding code.
+    content_text = "\n".join(line for line in diff_text.splitlines() if not line.startswith(" "))
+    raw = content_text.encode("utf-8", errors="replace")
+    try:
+        proc = subprocess.run(
+            ["git", "patch-id", "--verbatim"], input=raw, capture_output=True, timeout=60,
+        )
+        if proc.returncode == 0 and proc.stdout.strip():
+            token = proc.stdout.decode("utf-8", errors="replace").strip().splitlines()[0].split()[0]
+            if len(token) >= 16:
+                return "patchid:" + token[:40]
+    except Exception:
+        pass
+    # Robust fallback: no context, hunk headers, or index lines, whose hashes and
+    # line numbers change on a base-only rebase.
+    normalized = "\n".join(
+        line for line in content_text.splitlines() if not line.startswith(("index ", "@@"))
+    )
+    return "sha256:" + hashlib.sha256(normalized.encode("utf-8")).hexdigest()[:40]
 
 
 def run_repo_size_policy(repo_dir: Path, merge_base: str, head_sha: str,
@@ -342,6 +375,31 @@ def run_repo_size_policy(repo_dir: Path, merge_base: str, head_sha: str,
     }
 
 
+def load_repo_config(repo_dir: Path, commit: str) -> Dict[str, Any]:
+    """Load repository review config from a trusted base-branch commit.
+
+    A missing file means no repository config. A present but malformed file
+    fails closed: silently ignoring it would review with a policy the
+    repository did not intend.
+    """
+    rel = ".opencode/review/config.json"
+    present = git(["cat-file", "-e", f"{commit}:{rel}"], cwd=repo_dir, check=False)
+    if present.returncode != 0:
+        return {}
+    raw = git(["show", f"{commit}:{rel}"], cwd=repo_dir, check=False)
+    if raw.returncode != 0:
+        raise RuntimeError(f"could not read {rel} at {commit}: {(raw.stderr or '').strip()[-500:]}")
+    if not raw.stdout.strip():
+        return {}
+    try:
+        parsed = json.loads(raw.stdout)
+    except json.JSONDecodeError as exc:
+        raise rp.PolicyError(f"invalid JSON in {rel} at {commit}: {exc}") from exc
+    if not isinstance(parsed, dict):
+        raise rp.PolicyError(f"{rel} at {commit} must contain a JSON object")
+    return parsed
+
+
 def write_skip(ctx_dir: Path, meta: Dict[str, Any], github_output: Optional[str], reason: str) -> None:
     meta = dict(meta)
     meta.update({"skip": True, "skip_reason": reason})
@@ -387,9 +445,6 @@ def resolve_pr_from_run(gh: GitHub, repo: str, run_id: int, expected_head_sha: s
 
 def build_context(args: argparse.Namespace) -> int:
     defaults = load_defaults()
-    limits = defaults.get("limits") or {}
-    max_lines = min(int(limits.get("max_changed_lines", 500)), 500)
-    max_rounds = int(limits.get("max_review_rounds", 3))
     repo = args.repo or os.environ.get("GITHUB_REPOSITORY", "")
     run_id = int(args.run_id or os.environ.get("WORKFLOW_RUN_ID") or 0)
     expected_head = args.head_sha or os.environ.get("WORKFLOW_RUN_HEAD_SHA", "")
@@ -427,10 +482,6 @@ def build_context(args: argparse.Namespace) -> int:
         write_skip(ctx_dir, base_meta, args.github_output, f"PR #{pr_number} is a draft")
         return 0
     labels = {str(l.get("name")) for l in (pr.get("labels") or []) if isinstance(l, dict)}
-    skip_labels = set((defaults.get("labels") or {}).get("skip") or [])
-    if labels & skip_labels:
-        write_skip(ctx_dir, base_meta, args.github_output, f"PR carries skip label: {sorted(labels & skip_labels)}")
-        return 0
     if expected_head and head_sha != expected_head:
         write_skip(ctx_dir, base_meta, args.github_output,
                    f"PR head moved ({expected_head[:10]} -> {head_sha[:10]}); stale run skipped")
@@ -447,8 +498,26 @@ def build_context(args: argparse.Namespace) -> int:
         git(["worktree", "remove", "--force", str(pr_tree)], cwd=repo_dir, check=False)
         shutil.rmtree(pr_tree, ignore_errors=True)
     git(["worktree", "prune"], cwd=repo_dir, check=False)
-    # Fetch base branch and the PR head from the base repository (fork-safe).
+    # Fetch the base branch first: repo config and skip labels come from the
+    # trusted base-branch tip, so they must be known before deciding to skip.
     git(["fetch", "--no-tags", "origin", f"+refs/heads/{base_ref}:refs/remotes/origin/{base_ref}"], cwd=repo_dir)
+    base_commit = git(["rev-parse", f"refs/remotes/origin/{base_ref}"], cwd=repo_dir).stdout.strip()
+    repo_cfg = load_repo_config(repo_dir, base_commit)
+    effective_policy = rp.build_policy(defaults, repo_cfg)
+    skip_labels = set(rp.skip_labels(effective_policy))
+    if labels & skip_labels:
+        write_skip(ctx_dir, base_meta, args.github_output, f"PR carries skip label: {sorted(labels & skip_labels)}")
+        return 0
+    write_text(ctx_dir / "policy.json", json.dumps(effective_policy, indent=2) + "\n")
+    max_lines = rp.max_changed_lines(effective_policy)
+    max_rounds = rp.max_review_rounds(effective_policy)
+    exclude_globs = list(((effective_policy.get("size") or {}).get("exclude_globs")) or [])
+    extra_excludes = effective_policy.get("extra_exclude_globs")
+    if isinstance(extra_excludes, list):
+        exclude_globs.extend(str(x) for x in extra_excludes if isinstance(x, str))
+    exclude_rx = [glob_to_regex(p) for p in exclude_globs]
+
+    # Fetch the PR head from the base repository (fork-safe).
     git(["fetch", "--no-tags", "origin", f"+refs/pull/{pr_number}/head:refs/remotes/origin/pr/{pr_number}"], cwd=repo_dir)
     try:
         fetched_head = git(["rev-parse", f"refs/remotes/origin/pr/{pr_number}"], cwd=repo_dir).stdout.strip()
@@ -458,7 +527,6 @@ def build_context(args: argparse.Namespace) -> int:
         # Fallback: fetch the exact commit (works for some fork setups).
         git(["fetch", "--no-tags", "origin", head_sha], cwd=repo_dir)
         git(["cat-file", "-e", f"{head_sha}^{{commit}}"], cwd=repo_dir)
-    base_commit = git(["rev-parse", f"refs/remotes/origin/{base_ref}"], cwd=repo_dir).stdout.strip()
     git(["merge-base", "--is-ancestor", base_commit, head_sha], cwd=repo_dir, check=False)
     merge_base = git(["merge-base", base_commit, head_sha], cwd=repo_dir).stdout.strip()
     if not merge_base:
@@ -466,23 +534,9 @@ def build_context(args: argparse.Namespace) -> int:
     git(["worktree", "add", "--detach", "--force", str(pr_tree), head_sha], cwd=repo_dir)
 
     # --- diff + authoritative size computation ---------------------------
-    exclude_globs = list((defaults.get("size") or {}).get("exclude_globs") or [])
-    # Optional repo config and instructions come from the trusted base-branch tip
+    # Repo config and instructions come from the trusted base-branch tip
     # (base_commit), not the PR head and not a stale PR merge-base. This ensures
     # config merged to the base after an old PR branched still applies.
-    repo_cfg: Dict[str, Any] = {}
-    try:
-        raw_cfg = git(["show", f"{base_commit}:.opencode/review/config.json"], cwd=repo_dir, check=False)
-        if raw_cfg.returncode == 0 and raw_cfg.stdout.strip():
-            parsed = json.loads(raw_cfg.stdout)
-            if isinstance(parsed, dict):
-                repo_cfg = parsed
-    except Exception:
-        repo_cfg = {}
-    extra_excludes = repo_cfg.get("extra_exclude_globs")
-    if isinstance(extra_excludes, list):
-        exclude_globs.extend(str(x) for x in extra_excludes if isinstance(x, str))
-    exclude_rx = [glob_to_regex(p) for p in exclude_globs]
 
     numstat_raw = git(["diff", "--numstat", "-z", "--find-renames", merge_base, head_sha], cwd=repo_dir, text=False).stdout
     name_status_raw = git(["diff", "--name-status", "-z", "--find-renames", merge_base, head_sha], cwd=repo_dir, text=False).stdout
@@ -530,7 +584,7 @@ def build_context(args: argparse.Namespace) -> int:
     }
     # Optional repository-defined size policy (trusted base-branch script).
     size_policy_info: Optional[Dict[str, Any]] = None
-    size_cfg = repo_cfg.get("size_policy") if isinstance(repo_cfg.get("size_policy"), dict) else None
+    size_cfg = effective_policy.get("size_policy") if isinstance(effective_policy.get("size_policy"), dict) else None
     if size_cfg:
         policy_result = run_repo_size_policy(repo_dir, merge_base, head_sha, size_cfg, config_commit=base_commit)
         size_policy_info = {
@@ -556,8 +610,12 @@ def build_context(args: argparse.Namespace) -> int:
             size_policy_info["fallback_reason"] = policy_result.get("error")
             print(f"Warning: size_policy failed, using generic count: {policy_result.get('error')}", file=sys.stderr)
 
-    diff_text = git(["diff", "--no-ext-diff", "--no-color", "--unified=3", "--find-renames", merge_base, head_sha],
-                    cwd=repo_dir).stdout
+    content_diff_text = git(["diff", "--no-ext-diff", "--no-color", "--unified=0", "--find-renames",
+                             merge_base, head_sha], cwd=repo_dir).stdout
+    raw_diff_text = git(["diff", "--no-ext-diff", "--no-color", "--unified=3", "--find-renames", merge_base, head_sha],
+                        cwd=repo_dir).stdout
+    review_content_id = review_content_id_from_diff(content_diff_text)
+    diff_text = raw_diff_text
     diff_truncated = False
     if len(diff_text.encode("utf-8")) > 4_000_000:
         diff_text = diff_text.encode("utf-8")[:4_000_000].decode("utf-8", errors="replace")
@@ -592,7 +650,11 @@ def build_context(args: argparse.Namespace) -> int:
             linked_md.append(f"## Issue #{num}\n_Could not fetch: {exc}_\n")
     write_text(ctx_dir / "linked-issues.md", "\n".join(linked_md))
 
-    instruction_files = repo_cfg.get("instruction_files") if isinstance(repo_cfg.get("instruction_files"), list) else [".opencode/review/instructions.md"]
+    instruction_cfg = effective_policy.get("instructions") if isinstance(effective_policy.get("instructions"), dict) else {}
+    instruction_files = instruction_cfg.get("files") if isinstance(instruction_cfg.get("files"), list) else (
+        effective_policy.get("instruction_files") if isinstance(effective_policy.get("instruction_files"), list)
+        else [".opencode/review/instructions.md"]
+    )
     instr_parts: List[str] = []
     for rel in instruction_files[:5]:
         if not isinstance(rel, str) or rel.startswith("/") or ".." in Path(rel).parts:
@@ -600,8 +662,9 @@ def build_context(args: argparse.Namespace) -> int:
         p = git(["show", f"{base_commit}:{rel}"], cwd=repo_dir, check=False)
         if p.returncode == 0 and p.stdout.strip():
             instr_parts.append(f"## From `{rel}` (base branch)\n\n{p.stdout[:15000]}")
-    if repo_cfg.get("merge_risk_instructions"):
-        instr_parts.append("## Repository merge-risk instructions\n\n" + str(repo_cfg["merge_risk_instructions"])[:8000])
+    merge_risk_instructions = instruction_cfg.get("merge_risk") or effective_policy.get("merge_risk_instructions")
+    if merge_risk_instructions:
+        instr_parts.append("## Repository merge-risk instructions\n\n" + str(merge_risk_instructions)[:8000])
     if not instr_parts:
         instr_parts.append("_No repository-specific review instructions found on the base branch._")
     else:
@@ -609,23 +672,47 @@ def build_context(args: argparse.Namespace) -> int:
     write_text(ctx_dir / "review-instructions.md", "\n\n".join(instr_parts))
 
     # --- existing review state (prior rounds/findings) --------------------
-    existing_payload: Dict[str, Any] = {"round": 1, "is_new_head": True, "existing_findings": []}
+    existing_payload: Dict[str, Any] = {
+        "round": 1, "is_new_head": True, "is_new_revision": True,
+        "content_id": review_content_id, "existing_findings": [],
+    }
     try:
-        existing_payload = build_existing_review_payload(gh, repo, pr_number, head_sha)
+        existing_payload = build_existing_review_payload(
+            gh, repo, pr_number, head_sha,
+            content_id=review_content_id, policy=effective_policy,
+        )
     except Exception as exc:  # noqa: BLE001
         existing_payload = {
-            "round": 1, "is_new_head": True, "existing_findings": [],
+            "round": 1, "is_new_head": True, "is_new_revision": True,
+            "content_id": review_content_id, "existing_findings": [],
             "error": f"{type(exc).__name__}: {exc}",
         }
     round_no = int(existing_payload.get("round") or 1)
     write_text(ctx_dir / "existing-review.json", json.dumps(existing_payload, indent=2) + "\n")
+
+    # Optional delta patch for later review rounds (prioritize new changes while
+    # retaining the full diff for policy/security checks).
+    rounds_cfg = (effective_policy.get("review") or {}).get("rounds") or {}
+    delta_after = int(rounds_cfg.get("delta_after_round", 1))
+    previous_head = str((existing_payload.get("state") or {}).get("last_head") or "")
+    delta_from = ""
+    if delta_after and round_no > delta_after and previous_head and previous_head != head_sha:
+        has_prev = git(["cat-file", "-e", f"{previous_head}^{{commit}}"], cwd=repo_dir, check=False)
+        if has_prev.returncode == 0:
+            delta_text = git(["diff", "--no-ext-diff", "--no-color", "--unified=3", "--find-renames",
+                              previous_head, head_sha], cwd=repo_dir, check=False).stdout
+            if delta_text:
+                write_text(ctx_dir / "delta.patch", delta_text)
+                delta_from = previous_head
 
     # --- code-review-graph (optional, trusted binary) ---------------------
     crg_summary_md = "# code-review-graph evidence\n\nGraph analysis was disabled or unavailable for this run.\n"
     graph_status = "disabled"
     crg_bin = args.crg_bin or os.environ.get("CRG_BIN") or ""
     crg_data_dir = args.crg_data_dir or os.environ.get("CRG_DATA_DIR") or str(ctx_dir.parent / "crg-data")
-    if not args.no_graph and crg_bin and Path(crg_bin).exists():
+    graph_cfg = effective_policy.get("graph") if isinstance(effective_policy.get("graph"), dict) else {}
+    graph_policy_enabled = bool(graph_cfg.get("enabled", True))
+    if not args.no_graph and graph_policy_enabled and crg_bin and Path(crg_bin).exists():
         try:
             env = {"CRG_DATA_DIR": crg_data_dir}
             build = run([crg_bin, "build", "--repo", str(pr_tree), "-q"], timeout=600, env=env, check=False)
@@ -680,6 +767,8 @@ def build_context(args: argparse.Namespace) -> int:
         "round": round_no,
         "max_rounds": max_rounds,
         "max_changed_lines": max_lines,
+        "review_content_id": review_content_id,
+        "delta_from": delta_from,
         "changed_lines": changed_lines,
         "files": files,
         "file_count": len(files),
@@ -694,7 +783,9 @@ def build_context(args: argparse.Namespace) -> int:
     write_text(ctx_dir / "README.md", (
         "# Review context pack\n\n"
         "- `meta.json` — PR metadata, files, authoritative changed-line counts, round\n"
+        "- `policy.json` — layered policy used for this review\n"
         "- `diff.patch` / `diffstat.txt` — merge-base diff\n"
+        "- `delta.patch` — diff since the previously reviewed head (later rounds only, when available)\n"
         "- `pr-description.md`, `linked-issues.md`, `review-instructions.md`\n"
         "- `existing-review.json` — prior bot findings/round state\n"
         "- `crg-summary.md` / `crg-report.json` — code-review-graph structural evidence\n\n"

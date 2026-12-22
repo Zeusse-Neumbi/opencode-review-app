@@ -19,7 +19,9 @@ REVIEW_MARKER_SUFFIX = " -->"
 DEFAULT_STATE: Dict[str, Any] = {
     "version": 1,
     "reviewed_heads": [],
+    "reviewed_revisions": [],
     "last_head": None,
+    "last_content_id": None,
     "last_round": 0,
     "last_outcome": None,
     "rejected": False,
@@ -145,12 +147,53 @@ def fetch_summary_comment(gh: GitHub, repo: str, pr: int,
     return comment, state
 
 
-def compute_round(state: Dict[str, Any], head_sha: str) -> Tuple[int, bool, List[str]]:
+def compute_round(
+    state: Dict[str, Any],
+    head_sha: str,
+    content_id: Optional[str] = None,
+    count_by: str = "head_sha",
+    base_only_rebase_increments: bool = False,
+) -> Tuple[int, bool, List[str], List[str]]:
+    """Return (round_no, is_new_revision, reviewed_heads, reviewed_revisions).
+
+    content mode deduplicates identical patch content (e.g. a base-only
+    rebase/restack) and does not burn a review round for a new head SHA with
+    the same reviewed content. head_sha mode preserves legacy behavior.
+    """
     heads = list(state.get("reviewed_heads") or [])
-    if head_sha in heads:
-        return heads.index(head_sha) + 1, False, heads
-    heads.append(head_sha)
-    return len(heads), True, heads
+    revisions = list(state.get("reviewed_revisions") or [])
+    if count_by != "content":
+        if head_sha in heads:
+            return heads.index(head_sha) + 1, False, heads, revisions
+        heads.append(head_sha)
+        return len(heads), True, heads, revisions
+
+    legacy = not revisions and bool(heads)
+    if legacy:
+        # Migrate legacy state (no content IDs) by treating old heads as revisions.
+        revisions = list(heads)
+        if head_sha in heads and content_id and content_id not in revisions:
+            revisions[heads.index(head_sha)] = content_id
+    key = content_id or head_sha
+    new_head = head_sha not in heads
+    # Rounds never regress: a force-push back to earlier content must not reset
+    # the round counter (that would refresh an already rejected PR).
+    last_round = int(state.get("last_round") or 0)
+    if base_only_rebase_increments:
+        head_key = f"{head_sha}:{key}"
+        if head_key in revisions:
+            return max(len(revisions), revisions.index(head_key) + 1, last_round), False, heads, revisions
+    if key in revisions:
+        if new_head:
+            heads.append(head_sha)
+        if base_only_rebase_increments and new_head:
+            revisions.append(f"{head_sha}:{key}")
+            return len(revisions), True, heads, revisions
+        return max(len(revisions), revisions.index(key) + 1, last_round), False, heads, revisions
+    revisions.append(key)
+    if new_head:
+        heads.append(head_sha)
+    return len(revisions), True, heads, revisions
 
 
 def _graphql_threads(gh: GitHub, repo: str, pr: int) -> List[Dict[str, Any]]:
@@ -294,10 +337,21 @@ def collect_existing_findings(gh: GitHub, repo: str, pr: int,
     }
 
 
-def build_existing_review_payload(gh: GitHub, repo: str, pr: int, head_sha: str) -> Dict[str, Any]:
+def build_existing_review_payload(
+    gh: GitHub, repo: str, pr: int, head_sha: str,
+    content_id: Optional[str] = None,
+    policy: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    import review_policy as rp
+    effective = policy or rp.validate_policy(rp.load_default_policy())
+    rounds_cfg = (effective.get("review") or {}).get("rounds") or {}
     comments = gh.repo_issue_comments(repo, pr)
     summary_comment, state = fetch_summary_comment(gh, repo, pr, comments)
-    round_no, is_new_head, reviewed_heads_after = compute_round(state, head_sha)
+    round_no, is_new_revision, reviewed_heads_after, reviewed_revisions_after = compute_round(
+        state, head_sha, content_id,
+        count_by=str(rounds_cfg.get("count_by") or "content"),
+        base_only_rebase_increments=bool(rounds_cfg.get("base_only_rebase_increments", False)),
+    )
     existing = collect_existing_findings(gh, repo, pr)
     existing_findings = []
     for fp, info in sorted(existing["findings"].items()):
@@ -313,10 +367,14 @@ def build_existing_review_payload(gh: GitHub, repo: str, pr: int, head_sha: str)
         "state": state,
         "summary_comment_id": summary_comment.get("id") if summary_comment else None,
         "round": round_no,
-        "is_new_head": is_new_head,
+        "is_new_head": is_new_revision,
+        "is_new_revision": is_new_revision,
+        "content_id": content_id,
         "reviewed_heads": state.get("reviewed_heads") or [],
+        "reviewed_revisions": state.get("reviewed_revisions") or [],
         "reviewed_heads_after": reviewed_heads_after,
+        "reviewed_revisions_after": reviewed_revisions_after,
         "existing_findings": existing_findings,
         "thread_error": existing.get("thread_error"),
-        "max_rounds": 3,
+        "max_rounds": rp.max_review_rounds(effective),
     }
